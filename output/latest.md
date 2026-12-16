@@ -1,443 +1,507 @@
-# 🚀 vLLM & SGLang 每日更新 — 2026-12-15
+# 🚀 vLLM & SGLang 每日更新 — 2026-12-16
 
-> 自动生成于 2026-12-15 20:51 UTC | AI 解读: ✅ 含代码解读
+> 自动生成于 2026-12-16 12:51 UTC | AI 解读: ✅ 含代码解读
 
 ## vllm
 ## 💡 今日关键词
 
-- **HiSparse（主机内存 KV 缓存）**：把稀疏注意力模型的 KV 缓存放在主机内存里，让单卡也能跑超长上下文。
-  - **为什么社区在关注**：DeepSeek-V3.2、Hy4-flash 等稀疏注意力模型动辄几十万 token 上下文，显存根本放不下完整 KV。把 KV 卸载到主机内存、按 GPU 精确配置主机池大小，是"用内存换显存"的典型工程权衡，说明社区正在为超长上下文探路。
-  - **对新手意味着什么**：如果你学推理系统，KV 缓存的分层存储（GPU HBM → 主机 DRAM → SSD）是未来几年的核心课题，值得投入。
+- **自定义算子不得返回输入内存（Custom Op Aliasing）**：PyTorch 编译的自定义算子如果直接返回输入张量的存储，会触发警告甚至语义错误。今天 Nemotron Shortcut 的修复就是"split finish 必须拷贝共享专家输出"。
+  - **为什么社区在关注**：随着 `torch.compile` 深度参与 vLLM 推理，算子别名（aliasing）规则成为隐藏性能与正确性坑；这类 bug 往往只在 TP=1 等边缘配置下出现，暴露了"测试覆盖不到组合"的问题。
+  - **对新手意味着什么**：如果你在写自定义 CUDA/Triton 算子，一定要理解 tensor storage 与 view 的区别，这是从"能跑"到"跑对"的分水岭。
 
-- **ROCm / AMD 生态适配**：大量 commit 是 ROCm 专属的 bugfix 和性能优化（AITER、gfx942/gfx950、MI355X）。
-  - **为什么社区在关注**：一天 20 个 commit 里近三分之一是 AMD 相关，说明 vLLM 正在把 AMD GPU 当一等公民对待，异构计算不再是"顺便支持"。
-  - **对新手意味着什么**：如果你手边只有 AMD 卡，或想进入国产/非 NVIDIA 加速卡生态，这是低竞争高需求的赛道。
+- **Rust 前端接管推理服务（Rust Frontend）**：vLLM 正在把 chat、tokenizer、metrics、logprobs 等核心路径用 Rust 重写，今天有 4 个 Rust 相关 commit（logprobs 解码、增量 UTF-8 解码、metrics 导出）。
+  - **为什么社区在关注**：Python GIL 与序列化开销已成为大模型服务吞吐瓶颈；Rust 前端意味着更低延迟、更强类型安全，也是 vLLM 向"生产级推理网关"演进的信号。
+  - **对新手意味着什么**：会 Rust + 懂推理协议（OpenAI chat 格式、SSE 流式）的人才正在变得稀缺，是差异化竞争点。
 
-- **DCP（Decode Context Parallel）与 ShardQ**：把长上下文解码时的 KV 按序列维度切分到多张卡上，ShardQ 是 query 分片的优化路径。
-  - **为什么社区在关注**：长上下文推理的并行策略越来越细（TP/PP/DP 之外还有 CP），多个 commit 在修 DCP 路径上的崩溃和兼容性，说明这套机制正在被真实生产环境打磨。
-  - **对新手意味着什么**：分布式推理不只是"多卡跑一个模型"，理解序列并行能让你在长上下文场景里脱颖而出。
+- **KV 缓存分层卸载（KV Offload / Tiering）**：把 KV cache 从 GPU 显存卸载到 CPU、文件系统甚至跨节点 P2P，多级存储池化。
+  - **为什么社区在关注**：长上下文 + 高并发下显存永远不够；今天有 3 个 commit 涉及 offloading 调度、EC connector、tiering 状态整合，说明这是 vLLM 的核心竞争力方向。
+  - **对新手意味着什么**：理解 KV cache 生命周期、异步调度、一致性（cache hit 后如何 commit）是进入推理系统优化的敲门砖。
 
-- **投机解码 × 水印**：让带水印的生成也能配合投机解码（speculative decoding）加速。
-  - **为什么社区在关注**：水印（内容溯源）和投机解码（加速）原本互相冲突，这次让"贪心草稿"也能安全地配合水印，说明合规与性能的平衡正在成为产品级需求。
-  - **对新手意味着什么**：AI 内容溯源是监管热点，懂"生成算法 + 水印协议"的工程师很稀缺。
+- **硬件异构适配（AMD ROCm / Intel XPU / SM90）**：今天有 MI355X 配方更新、Intel Arc B60/B70 MoE 配置重调、SM90 路径恢复。
+  - **为什么社区在关注**：单一 NVIDIA 生态不再够用，AMD MI 系列和 Intel GPU 正在成为真实部署选项，配置调优（BLOCK_SIZE、GROUP_SIZE_M）直接影响可用性。
+  - **对新手意味着什么**：懂 Triton kernel 参数调优 + 各厂商架构差异，是"能落地"的工程能力，而不是只会调 API。
 
-- **多模态模型适配流水线**：Llama 4、Clipstral（Mistral 多模态嵌入）等新模型接连接入，且都带 GPU 端归一化融合开关。
-  - **为什么社区在关注**：模型适配已经形成标准化流水线（processor → 视觉塔 → 归一化融合），新模型接入速度越来越快。
-  - **对新手意味着什么**：学会"读一个 HF 模型 → 写 vLLM 适配"是能直接变现的技能。
+- **多模态与动态工具（Multimodal + Dynamic Tools）**：DeepSeek-VL2 支持设备端归一化、Kimi-K3 保留 system 消息上的动态 tools。
+  - **为什么社区在关注**：Agent 化应用需要模型在对话中动态声明工具，多模态预处理也越来越多下沉到 GPU 以避免 CPU 瓶颈。
+  - **对新手意味着什么**：多模态预处理管线（图像归一化、token 对齐）和 tool-calling 协议是 Agent 应用的基础设施，值得深入。
 
 ## 🧪 重要知识点 & 动手实验
 
-- **知识点 1：投机解码（Speculative Decoding）**
-  - **是什么**：先用一个"小模型/草稿"快速猜几个 token，再用大模型一次性验证，猜对就白赚速度。
-  - **为什么重要**：这是当前 LLM 推理加速的主流手段。不懂它，你调 `--speculative-config` 时看到的 `acceptance rate`、`num_speculative_tokens` 全是天书，还会踩"草稿模型和目标模型 tokenizer 不一致导致输出乱码"的坑。
-  - **动手试试**：
-    ```bash
-    # 用 vLLM 跑一个带 MTP 投机解码的模型（需要支持 MTP 的模型）
-    vllm serve deepseek-ai/DeepSeek-V3.2 \
-      --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
-      --max-model-len 4096
-    # 另开终端
-    curl http://localhost:8000/v1/completions \
-      -H "Content-Type: application/json" \
-      -d '{"model":"deepseek-ai/DeepSeek-V3.2","prompt":"Hello","max_tokens":50}'
-    ```
-    观察服务端日志里的 `acceptance rate`（接受率）。
-  - **预期结果**：日志中出现 `Speculative decoding` 相关指标，接受率通常 0.5~0.9。接受率越高加速越明显；如果接近 0，说明草稿质量差或配置错了。
-
-- **知识点 2：KV 缓存与主机内存卸载（HiSparse）**
-  - **是什么**：注意力计算时要反复读取历史 token 的 Key/Value 向量，这些向量叫 KV 缓存。上下文越长缓存越大，HiSparse 把它放到主机内存，按需搬运。
-  - **为什么重要**：这是"显存不够但上下文要长"的标准解法。不懂 KV 缓存，你会误以为 `--max-model-len` 随便设，结果 OOM 报错看不懂；也会不理解为什么 `--gpu-memory-utilization` 调高反而可能启动失败。
-  - **动手试试**：
-    ```bash
-    # 先看显存和 KV 缓存的关系：故意设一个超大上下文
-    vllm serve Qwen/Qwen2.5-0.5B-Instruct --max-model-len 32768
-    # 观察启动日志里的 "GPU KV cache size: X tokens" 和 "Maximum concurrency"
-    ```
-    再对比 `--max-model-len 2048`，看两个数字如何变化。
-  - **预期结果**：`max-model-len` 越大，KV 缓存能容纳的 token 数越少、并发数越低。你会直观看到"上下文长度"和"并发能力"在抢显存。
-
-- **知识点 3：分布式通信中的 ZMQ 地址解析（网络工具）**
-  - **是什么**：vLLM 多进程/多机通信用 ZeroMQ，地址形如 `tcp://127.0.0.1:5555`。`split_zmq_path` 负责把它拆成 scheme/host/port。
-  - **为什么重要**：Commit 5 修的是 `tcp://host:0`（端口 0 = 让系统分配临时端口）在 urllib3 < 2 下被误判为"没端口"的 bug。这类解析 bug 会导致多机部署时莫名其妙连不上，且极难排查——因为本地单机测试永远复现不了。
+- **知识点 1：PyTorch 自定义算子与张量别名（aliasing）**
+  - **是什么**：自定义 op 若直接返回输入 tensor 的 storage（比如 `return x`），PyTorch 的编译/autograd 系统会认为输出与输入共享内存，可能触发 `may not alias any inputs` 警告，并在某些优化下产生错误结果。
+  - **为什么重要**：在 vLLM 中，split MoE finish 在 TP=1 时共享专家输出未经 all-reduce，若直接返回，下游可能读到被覆盖的内存，表现为"偶发数值错误"——极难复现。
   - **动手试试**：
     ```python
-    # 在 vllm 仓库根目录运行
-    python -c "
-    from vllm.utils.network_utils import split_zmq_path
-    print(split_zmq_path('tcp://127.0.0.1:5555'))
-    print(split_zmq_path('tcp://10.0.0.1:0'))   # 端口 0 应返回 '0'
-    print(split_zmq_path('ipc:///tmp/foo'))
-    "
-    ```
-  - **预期结果**：分别输出 `('tcp', '127.0.0.1', '5555')`、`('tcp', '10.0.0.1', '0')`、`('ipc', '/tmp/foo', '')`。如果第三个参数是空串而不是 `'0'`，说明你的 urllib3 版本触发了旧 bug。
+    import torch
 
-- **知识点 4：多模态处理中的 GPU 端归一化融合**
-  - **是什么**：图像进模型前要归一化（减均值除方差）。传统做法在 CPU 上做，慢；`mm_device_do_normalize` 把它挪到 GPU 上并和后续算子融合。
-  - **为什么重要**：Commit 2 让 Llama 4 支持这个开关，并写了测试验证"视觉塔收到的 tile 和 HF processor 产出的逐位一致"。不懂这个，你会以为"开了融合一定更快"，结果遇到精度下降——融合会改变浮点运算顺序。
-  - **动手试试**：
-    ```bash
-    # 对比开关前后，跑 Llama 4 视觉输入一致性测试
-    pytest tests/models/multimodal/generation/test_llama4.py -k "mm_device_do_normalize" -v
-    ```
-    如果没下载模型，先看测试代码里 `_record_vision_inputs` 如何用 hook 抓取视觉塔输入。
-  - **预期结果**：两个参数化用例（True/False）都通过，说明无论是否融合，视觉塔输入与 HF 参考实现一致。
+    @torch.library.custom_op("mylib::identity", mutates_args=())
+    def identity(x: torch.Tensor) -> torch.Tensor:
+        return x  # 故意返回输入
 
-- **知识点 5：DCP（Decode Context Parallel）与 ShardQ 的坑**
-  - **是什么**：长上下文解码时，把 KV 序列切成多份放不同 GPU，每张卡只算自己那份，最后合并结果。ShardQ 进一步把 query 也切分。
-  - **为什么重要**：Commit 11 修的是"DCP + 共享 indexer 层"组合下 ShardQ 崩溃，Commit 12 修的是 HiSparse 下 ShardQ 的 top-k 行丢失。这两个 bug 都只在"多卡 + 长上下文 + 特殊模型结构"同时出现时才触发——这正是生产环境的常态。
-  - **动手试试**：
-    ```bash
-    # 跑稀疏 MLA 后端的 ShardQ 相关测试，看它如何构造混合 decode/shard 行
-    pytest tests/v1/attention/test_sparse_mla_backends.py \
-      -k "shares_shardq_rows" -v
+    x = torch.randn(4)
+    y = identity(x)
+    print("same storage:", y.untyped_storage().data_ptr() == x.untyped_storage().data_ptr())
+
+    # 正确做法：拷贝
+    @torch.library.custom_op("mylib::identity_copy", mutates_args=())
+    def identity_copy(x: torch.Tensor) -> torch.Tensor:
+        return x.clone()
+
+    z = identity_copy(x)
+    print("same storage after clone:", z.untyped_storage().data_ptr() == x.untyped_storage().data_ptr())
     ```
-    读测试里的 `decode_rows` 和 `shard_rows` 构造逻辑，理解"哪些 token 属于 decode、哪些属于 shard"。
-  - **预期结果**：参数化用例全部通过。你会看到测试注释明确写着"every layer of the group must reuse both conversions"——这就是修复的核心断言。
+  - **预期结果**：第一次输出 `True`（别名），第二次输出 `False`（拷贝）。理解了这一点，你就能看懂 Commit 1 的测试为什么断言 `out.untyped_storage().data_ptr() != memory`。
+
+- **知识点 2：增量 UTF-8 解码与 U+FFFD 边界**
+  - **是什么**：流式生成时，一个多字节 UTF-8 字符可能跨多个 token。增量解码器必须暂存不完整字节，直到凑齐一个完整字符才能释放文本；否则会吐出乱码（U+FFFD）。
+  - **为什么重要**：Rust 前端今天修复了"straddling token"问题（Commit 4）。如果处理不当，用户在流式输出里会看到 `�` 乱码，这是 LLM 服务最常见的体验 bug 之一。
+  - **动手试试**：
+    ```python
+    # 模拟一个汉字被切成两半（UTF-8 3 字节）
+    text = "你好"
+    raw = text.encode("utf-8")
+    half1, half2 = raw[:4], raw[4:]  # 故意切在字符中间
+
+    print("half1 decode:", half1.decode("utf-8", errors="replace"))
+    print("half2 decode:", half2.decode("utf-8", errors="replace"))
+
+    # 正确做法：累积到完整字符再解码
+    buf = b""
+    for chunk in [half1, half2]:
+        buf += chunk
+        try:
+            print("accumulated:", buf.decode("utf-8"))
+            buf = b""
+        except UnicodeDecodeError:
+            print("still incomplete, buffering")
+    ```
+  - **预期结果**：单独解码出现 `�`，累积后正确输出"你好"。这就是 Commit 4 中 `determined_len` 函数在做的事——只释放"后续 token 无法改变"的前缀。
+
+- **知识点 3：KV Cache 的 LRU 与"降级"（deprioritize）语义**
+  - **是什么**：KV cache 块池用队列管理空闲块。Commit 16 把 `evict_first` 统一为 `deprioritize_blocks`：被卸载/懒存的缓存块应该排在 LRU 尾部，而新释放的未缓存块应排在队头优先被复用。
+  - **为什么重要**：如果顺序乱了，刚卸载的块会被立即重新加载（抖动），或未缓存块被无谓驱逐，导致吞吐骤降。
+  - **动手试试**：
+    ```python
+    from collections import OrderedDict
+
+    class ToyPool:
+        def __init__(self):
+            self.free = OrderedDict()  # block_id -> is_cached
+        def free_block(self, bid, cached):
+            self.free[bid] = cached
+        def deprioritize(self, bid):
+            # 移到队尾（LRU 端）
+            self.free.move_to_end(bid)
+        def alloc(self):
+            bid, cached = self.free.popitem(last=False)  # 从队头取
+            return bid, cached
+
+    p = ToyPool()
+    p.free_block("uncached_new", False)
+    p.free_block("cached_old", True)
+    p.deprioritize("cached_old")
+    print("alloc1:", p.alloc())  # 应拿到 uncached_new
+    print("alloc2:", p.alloc())  # 再拿 cached_old
+    ```
+  - **预期结果**：`alloc1` 返回 `('uncached_new', False)`，`alloc2` 返回 `('cached_old', True)`。理解了队列顺序，就能读懂 Commit 16 的两个测试断言。
+
+- **知识点 4：Rust 中流式 logprobs 的"历史预览"语义**
+  - **是什么**：logprobs 中每个候选 token 的文本必须基于"该 token 之前的历史"解码。如果 decoder 状态已经推进到下一个 token，再解码候选会得到错乱的文本（Commit 3）。
+  - **为什么重要**：OpenAI 兼容 API 的 logprobs 是很多下游（幻觉检测、置信度分析）的输入，错位会导致分析结果完全错误。
+  - **动手试试**：
+    ```python
+    # 伪代码：理解"preview on history"
+    class Decoder:
+        def __init__(self): self.history = ""
+        def preview(self, token): return self.history + token  # 基于当前历史
+        def push(self, token): self.history += token
+
+    d = Decoder()
+    candidates_for_first = [d.preview("a"), d.preview("b")]  # 都在 "" 基础上
+    d.push("a")
+    candidates_for_second = [d.preview("x"), d.preview("y")]  # 都在 "a" 基础上
+    print(candidates_for_first, candidates_for_second)
+    ```
+  - **预期结果**：第一个 token 的候选是 `["a", "b"]`，第二个是 `["ax", "ay"]`。如果顺序搞反（先 push 再 preview），就会得到 `["aa", "ab"]` 这类错误。
+
+- **知识点 5：Triton Fused-MoE 的 `GROUP_SIZE_M` 参数**
+  - **是什么**：在 MoE 的 fused kernel 中，`GROUP_SIZE_M` 控制沿 M（token 数）维度的分块分组大小，影响 L2 cache 命中与负载均衡。Intel Arc B60/B70 的配置今天被重新调优（Commit 12）。
+  - **为什么重要**：MoE 层是推理的算力大头，参数不调优可能损失 20-50% 性能；缺失 `GROUP_SIZE_M` 甚至会导致 kernel 行为异常。
+  - **动手试试**：
+    ```python
+    # 观察不同 GROUP_SIZE_M 对 L2 复用的影响（简化模拟）
+    M, N, K = 8192, 512, 32
+    for group_m in [1, 8, 16]:
+        # 每个 group 内 M 块共享权重 tile 的加载
+        num_groups = M // group_m
+        weight_loads = num_groups * (N // 64) * (K // 32)
+        print(f"GROUP_SIZE_M={group_m}: ~{weight_loads} weight tile loads")
+    ```
+  - **预期结果**：`GROUP_SIZE_M` 越大，weight tile 加载次数越少（复用越高），但过大可能导致分组内并行度不足。这正是 Commit 12 里 B60/B70 配置从 256 调到 128、新增 `GROUP_SIZE_M: 8/16` 的原因。
 
 ## 🔥 重要更新
 
-- **Commit 3（HiSparse 进入稀疏注意力 recipe）**：DeepSeek-V3.2、Hy4-flash 等模型的一键 recipe 新增 HiSparse 选项，按 H100/H200/B200 等硬件精确配置主机池大小（161GB~2091GB）。这意味着超长上下文部署从"手动调参"变成"开箱即用"。
-- **Commit 8（水印 × 贪心投机解码）**：默认的贪心草稿现在可以配合任意水印算法，水印强度不打折。这是合规生成与推理加速首次真正和解。
-- **Commit 19（新增 Clipstral 模型）**：Mistral 的多模态嵌入模型（文本/图像/视频）正式接入 vLLM pooling，补齐了多模态检索生态。
-- **Commit 1（KVConnector 封装重构）**：把 KVCacheManager 的内部结构（`block_pool` 等）藏到接口后面，测试从 910 行大幅精简。这是典型的"为未来扩展铺路"重构，后续 KV 卸载/共享功能会更容易实现。
+- **Commit 9（Fast Start 权重加载重叠）**：模型共享权重加载与 profiling/CUDA graph capture 重叠执行，直接缩短冷启动时间，对大规模多实例部署收益显著。
+- **Commit 14（KV Offload 异步刷新）**：把 deferred P2P lookup 从 scheduler 主循环中移出，避免阻塞调度步，是长上下文高并发场景的关键性能优化。
+- **Commit 8（安全修复：重定向读取有界）**：同步 HTTP 媒体抓取遇到重定向时不再读取中间响应体，堵住了潜在的 DoS 攻击面，属于安全公告级别。
+- **Commit 17（DeepSeek-V4.1 SM90 路径恢复）**：恢复 Hopper 上的 stock 路径，说明模型适配在"专用优化"与"通用正确"之间反复权衡，值得关注其架构取舍。
 
 ## 📋 逐条解读
 
-### 1. [Core][KVConnector] Encapsulate KVCacheManager and KVCacheBlocks internals (#74533)
-- **代码层面**：改的是 `tests/` 下多个测试文件（`test_store.py`、`test_partial_prefix_cache_hits.py`、`test_aux_objects.py`）。原来测试里直接构造 `SimpleNamespace(block_pool=..., coordinator=...)` 去模拟 KV 管理器内部结构，现在改成只暴露 `group_block_sizes`、`has_cached_block`、`free_blocks` 等高层接口。核心是"测试不再依赖内部实现细节"。
-- **新手概念课堂**：就像你去餐厅点菜，以前要告诉厨房"用哪个锅、几号灶、火候多少"，现在只需说"来份宫保鸡丁"。厨房内部怎么改，你都不用管——这就是"封装"。
-- **对你有什么影响**：普通用户无感知。但如果你写自定义 KVConnector 插件，接口更稳定了，升级 vLLM 时不容易被内部改动搞崩。
+### 1. [Bugfix][Nemotron Shortcut] Never return the split MoE finish's input (#74692)
+- **代码层面**：修改 `tests/models/nemotron_shortcut/moe/test_overlap.py`，新增 `test_split_finish_never_returns_its_input`，断言 `finish_staged_split` 返回的每个输出张量 storage 指针都不同于 `shared_output`。另新增 `test_resid_quant_engine.py` 端到端测试，用 `filterwarnings("error:.*may not alias any inputs")` 把警告升级为错误。
+- **新手概念课堂**：想象你把一张纸递给同事，同事说"我处理好了"，但递回来的是同一张纸——你以为拿到的是新结果，其实原件可能已被涂改。自定义算子返回输入内存就是这个道理：上游以为得到了独立结果，实际共享存储。测试就是检查"同事是否真的给了你新纸"。
+- **对你有什么影响**：普通用户不会直接感知，但 TP=1 部署 Nemotron Shortcut 模型时，之前可能出现的偶发数值错误/乱码会被消除。
 
-### 2. [MM] Support mm_device_do_normalize for Llama 4 (#73302)
-- **代码层面**：新增测试文件 `tests/models/multimodal/generation/test_llama4.py`，用 forward pre-hook 抓取 `vision_model.patch_embedding` 的输入，和 HF `image_processor` 的输出逐位对比；文档 `mm_processing.md` 的模型表里加了 `llama-4` 一行。
-- **新手概念课堂**：图像归一化就像"把照片调成标准尺寸和亮度再给模型看"。以前在 CPU 上慢慢调，现在直接让 GPU 在搬运数据时顺手调好——但得验证调完的照片和原来一模一样，否则模型识别会偏。
-- **对你有什么影响**：用 Llama 4 做多模态推理时，可以开 `mm_device_do_normalize` 提速，且官方保证精度不变。
+### 2. [Bugfix][Rust Frontend] Report raw token bytes in chat logprobs (#74579)
+- **代码层面**：`rust/src/chat/src/stream.rs` 和 `tests/chat.rs` 中，把手工构造 `DecodedTokenLogprob { token_id, token, logprob, rank }` 的代码替换为 `DecodedTokenLogprob::from_text(...)` 工厂方法；`Cargo.toml` 增加 `vllm-text` 依赖（test-util feature）。
+- **新手概念课堂**：logprobs 里每个候选 token 的"文本"应该是什么？是原始字节解码后的文本，而不是经过特殊处理（如替换、裁剪）的版本。这就像菜单上写"宫保鸡丁"，你不能因为后厨改名就把它印成"宫保鸡丁（新）"。
+- **对你有什么影响**：使用 Rust 前端调用 chat API 并请求 logprobs 时，候选 token 文本更准确，下游的置信度分析工具不会再因为文本错位而报错。
 
-### 3. [Recipe] Offer HiSparse on sparse-attention recipes (#74702)
-- **代码层面**：改的是 `recipes/models/` 下的 YAML 文件（DeepSeek-V3.2-Exp、DeepSeek-V3.2、Hy4-flash）。新增 `hisparse` feature 定义：`--max-model-len 163840`（或 1048576）、`kv_connector: HiSparseConnector`，并按硬件给 `host_pool_gib` 覆盖值（H100: 161, H200: 344, B200: 805, B300: 2091 等）。
-- **新手概念课堂**：recipe 就像"菜谱"——告诉部署工具这道菜需要哪些调料（参数）。HiSparse 这道菜的核心是"把 KV 缓存这口大锅搬到主机内存"，而不同灶台（GPU 型号）能搬多少不一样，所以每台灶给了不同的锅容量。
-- **对你有什么影响**：部署 DeepSeek-V3.2 等模型跑 16 万 token 上下文时，直接选 recipe 里的 HiSparse 选项即可，不用自己算主机内存。
+### 3. [Bugfix][Rust Frontend] Decode logprob tokens on the chosen history (#74286)
+- **代码层面**：`rust/src/text/src/output/decoded.rs` 中，`decoded_text_event_stream` 在循环里先对每个 position 调用 `decode_position_logprobs(&mut **decoder, position)`（在 push token 之前），再 `push_token`；同时移除原来的 `logprobs.positions.truncate(num_tokens)`，改为在匹配 stop string 时用 `positions` 的当前长度构造 `DecodedLogprobs`。`TokenOnlyDecoder` 新增 `preview_token` 方法返回空串。
+- **新手概念课堂**：解码候选 token 就像"在历史记录上打字"：你要先看当前历史，再把候选词接上去看结果。如果先敲了词再看历史，你看到的就是"历史+候选+候选"的错位结果。Commit 3 修的就是这个顺序。
+- **对你有什么影响**：流式 chat 的 logprobs 中，每个候选 token 的文本现在正确对应"该 token 之前的历史"，OpenAI 兼容性提升。
 
-### 4. [Recipe][ROCm] Qwen3.8-Flash-Next: prefill CUDA graphs to 16384 tokens on MI355X (#72942)
-- **代码层面**：只改了 `recipes/models/Qwen/Qwen3.8-Flash-Next.yaml` 的 `guide` 文档段落，加了 `--compilation-config '{"max_prefill_cudagraph_capture_tokens": 16384}'` 的用法和 MI355X 上的实测数据表。
-- **新手概念课堂**：CUDA Graph 像"录播"——把一串 GPU 操作录下来，之后直接回放，省去每次启动的调度开销。prefill 阶段以前只录小批量，现在录到 16384 token，多轮对话里"短 prefill + 缓存前缀"的场景就能回放。
-- **对你有什么影响**：在 MI355X 上用 Qwen3.8-Flash-Next 做多轮 agent 对话，加这个 flag 可提升约 6% 吞吐、降低 TTFT，但启动慢 50 秒、占约 16GB KV 缓存。
+### 4. [Bugfix][Rust Frontend] Release each character a straddling token completes (#74285)
+- **代码层面**：`rust/src/tokenizer/src/incremental.rs` 新增 `determined_len` 函数，剥离字符串尾部最多 3 个 U+FFFD（对应一个不完整字符最多 3 个待定字节），取"确定长度"；`push_token` 中 `produced_text` 判断从 `!string.ends_with('\u{FFFD}')` 改为 `determined > prefix_len`；`new_chunk` 切片从 `[floor_char_boundary(prefix_len)..]` 改为 `[..determined]`。
+- **新手概念课堂**：一个多字节字符像拼图，可能分几次才拼完。之前的逻辑是"只要末尾有 `�` 就什么都不吐"，导致"你好"里的"你"已经完整了也被卡住。新逻辑只卡住真正未完成的部分，完整的字符立即释放。
+- **对你有什么影响**：流式输出中文、emoji 等非 ASCII 文本时更流畅，不再出现"整段卡住然后突然吐出"的顿挫感。
 
-### 5. [Bugfix] Accept port 0 in split_zmq_path with urllib3 < 2 (#72368)
-- **代码层面**：改 `vllm/utils/network_utils.py` 的 `split_zmq_path`：当 scheme 是 `tcp` 且 `parsed.port is None` 时，用 `urlsplit(path).port == 0` 兜底判断，把端口补成 `"0"`。测试新增 `tcp://10.0.0.1:0`、`tcp://[::1]:0` 用例，并加了一个反例 `tcp://127.0.0.1/path:0`（`:0` 在路径里不算端口）。
-- **新手概念课堂**：端口 0 就像"随便给我个空座位号"，由系统分配。但旧版 urllib3 把"座位号 0"误读成"没给座位号"，导致解析失败。修复方式是换个更靠谱的解析器确认一下。
-- **对你有什么影响**：多机部署时用 `tcp://host:0` 让系统自动选端口的写法，在旧依赖环境下不再报错。
+### 5. [Test] Support single-GPU hosts in KV offload and EC tiering tests (#74560)
+- **代码层面**：`tests/v1/ec_connector/unit/tiering/test_layout.py` 和 `tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py` 中，给 `ParallelConfig` 显式加上 `distributed_executor_backend="mp"`，避免测试在单 GPU 机器上尝试探测本地 GPU 数量或启动 worker。
+- **新手概念课堂**：测试里模拟"2 张卡"的配置，但机器只有 1 张卡，就会报错。指定 `mp`（multiprocessing）后端就告诉框架"别真的去找卡，按配置模拟就行"。
+- **对你有什么影响**：普通用户无感，但 CI 在单 GPU 机器上跑测试更稳定，社区贡献门槛降低。
 
-### 6. [ROCm][Bugfix] Fix non-power-of-two sparse MLA split-K reduction (#61774)
-- **代码层面**：改 `tests/kernels/attention/test_rocm_triton_attn_dsv4.py`，新增 `_sparse_mla_reference` 参考实现和参数化测试（`num_splits` 取 1/3/32，覆盖非 2 的幂），并在 launch 参数里加 `COMB_BLOCK=HEAD_DIM`。
-- **新手概念课堂**：split-K 是把一次大矩阵乘拆成 K 份并行算再合并。当份数不是 2 的幂（如 3 份）时，合并逻辑容易写错——就像把 10 块蛋糕分给 3 个人，每人 3 块还剩 1 块，得有人多拿一块。这个 PR 就是修"多拿一块"的边界。
-- **对你有什么影响**：在 ROCm 上跑 DeepSeek-V4 系稀疏 MLA 模型时，非 2 的幂 split 数不再算出错误结果。
+### 6. [TieriedOffloading][FS] : Cleanup - Consolidate state (#73467)
+- **代码层面**：`tests/v1/kv_offload/tiering/test_fs_tier.py` 中，`tier._job_block_counts` 和 `tier._store_jobs` 统一改名为 `tier._job_records`；新增 `test_fs_finished_store_results` 和 `test_fs_finished_load_results` 参数化测试，覆盖已存块跳过、分配失败、部分读等场景。
+- **新手概念课堂**：就像把两个抽屉里的东西合并到一个抽屉，并贴上统一标签。之前 store 和 load 各有一套 job 状态记录，容易不同步；合并后单一数据源，bug 更少。
+- **对你有什么影响**：使用文件系统 KV 卸载时，store/load 状态查询更一致，边界场景（如部分成功）行为更可预测。
 
-### 7. [ROCm] ROCM_RDNA_ATTN: full builds for a window covering max_model_len (#68395)
-- **代码层面**：改 `tests/kernels/attention/test_rocm_rdna_hip.py`，把 `variant_for` / `prefill_variant_for` 的调用参数从 `1` 改成 `HND`（KV layout 常量），新增 `test_window_covering_max_model_len_runs_kernels` 测试：Phi-4-mini 的 `sliding_window=262144` 超过 `max_model_len`，应视为全注意力，内核调用数 > 0 且 fallback 数为 0。
-- **新手概念课堂**：滑窗注意力像"只看最近 N 个词"。如果窗口比整段文本还长，那等于"看全部"——这时应该走全注意力内核，而不是傻傻地按滑窗编译。这个 PR 确保这种边界情况不退化到慢路径。
-- **对你有什么影响**：在 RDNA 显卡（如 gfx115x）上跑 Phi-4-mini 等"窗口超大"的模型时，不会悄悄 fallback 到 Triton 慢路径。
+### 7. [Bugfix][Kimi-K3] Keep dynamic tools declared on system messages (#74088)
+- **代码层面**：新增 `vllm/renderers/kimi_k3.py` 中的 `_keep_k3_message_tools` 函数，遍历 `messages` 与 `conversation`，对 role 为 `"system"` 或 `"developer"` 且携带 `tools` 列表的消息，把 `tools` 补回解析后的 `conversation`。新增测试 `test_kimi_k3_dynamic_tools.py`。
+- **新手概念课堂**：通用解析器只保留 `developer` 消息上的 `tools`（OpenAI 规范），但 Kimi-K3 允许 `system` 消息也声明工具。这个补丁就像"翻译官发现原话被删了一句，把它补回去"。
+- **对你有什么影响**：使用 Kimi-K3 模型并在 `system` 消息里动态声明工具时，工具不会再被静默丢弃，Agent 调用能正常工作。
 
-### 8. [Spec Decode][Watermarking] Allow watermarking with greedy drafts (#65961)
-- **代码层面**：改的是 `docs/features/watermarking.md` 及配套代码（diff 被截断）。文档明确：贪心草稿（默认）下，草稿被接受当且仅当它等于"非投机水印解码会采样的 token"，因此水印强度不打折；`allow_target_only_watermarking` 只在 `"draft_sample_method": "probabilistic"` 时才有意义。`dual_key_gumbel` 在贪心草稿下保持逐 token 选 key。
-- **新手概念课堂**：水印是在生成时偷偷改一点概率分布，让文字带上可检测的"指纹"。投机解码是用小模型猜 token 加速。以前两者冲突（猜的 token 没带指纹），现在设计成"只有猜得和带指纹版本完全一样才接受"，两全其美。
-- **对你有什么影响**：开启投机解码加速的同时可以保留水印，不用二选一。
+### 8. [Security] Bound synchronous media redirect reads (#71563)
+- **代码层面**：`docs/usage/security.md` 更新说明；`tests/entrypoints/e2e/pooling/embed/test_online_vision.py` 的 `gzip_image_server` fixture 新增 `/redirect` 路径（返回 302 指向 `image.png`），并记录每个请求的客户端端口；测试参数化覆盖直接访问和重定向访问。
+- **新手概念课堂**：HTTP 重定向时，服务器先返回一个 302 响应（可能带大 body）。如果客户端傻傻地把中间响应体读完再跳转，攻击者可以返回超大 body 造成 DoS。正确做法是看到重定向就丢弃 body，直接请求新地址。
+- **对你有什么影响**：服务端抓取用户提供的图片 URL 时，遇到恶意重定向不会耗尽内存/带宽，安全性提升。
 
-### 9. [Bugfix][ROCm][DeepSeek-V4.1] Fix the QX8B scratch test on gfx942 (#74682)
-- **代码层面**：改 `tests/models/test_dsv41_mono_decode.py`，在 `test_index_qx_bytes_sit_last_in_the_scratch` 开头加 `if GFX942: pytest.skip("QX8B is gfx950-only")`。
-- **新手概念课堂**：QX8B 是一种量化格式，只有 gfx950 架构的 GPU 硬件支持。测试在 gfx942 上跑必然失败——这不是代码 bug，是"用错了机器"。正确做法是跳过而非硬修。
-- **对你有什么影响**：在 gfx942 上跑测试套件不再看到这个假失败。
+### 9. [2/N][Fast Start][Perf] Overlap model share weight loading with profiling and CUDA graph capture (#74149)
+- **代码层面**：`vllm/preload/daemon.py` 引入 `wait_for_async_model_load` 和 `abort_async_model_load`，在 `capture_state` 前等待异步加载完成，异常时 abort；`vllm/preload/ipc_backends/base.py` 的 `TensorKind` 新增 `"deferrable_param"`；`vllm/preload/model_share.py` 实现异步加载逻辑。测试中 `enforce_eager` 改为 `False` 以覆盖 CUDA graph 路径。
+- **新手概念课堂**：就像餐厅后厨一边备菜（加载权重）一边摆盘（profiling/CUDA graph capture），两条流水线并行，总出餐时间缩短。
+- **对你有什么影响**：多实例共享模型权重启动时，冷启动时间缩短，尤其在大模型多副本部署中收益明显。
 
-### 10. [Bugfix][Frontend] Fix Unicode logprob offsets for echoed prompts (#70050)
-- **代码层面**：新增 `tests/entrypoints/e2e/openai/completion/test_completion_unicode.py`（423 行），用自定义 tokenizer（含 normalizer/decoder/processor）构造 Unicode 场景，验证 `echo=True` 时 `logprobs.text_offset` 的偏移量正确。
-- **新手概念课堂**：`text_offset` 告诉你"第 N 个 token 在返回文本的第几个字符"。Unicode 字符（如 emoji、中文）在 Python 里长度和字节数不一致，如果按字节算偏移就会错位——就像用尺子量布却按"根数"报数。
-- **对你有什么影响**：用 `echo=True` + `logprobs` 做 prompt 分析时，含中文/emoji 的 prompt 偏移量不再错乱。
+### 10. [Bugfix][CI] Give the MNNVL reduce-scatter test fixtures the symm_mem_group attribute (#74912)
+- **代码层面**：`tests/distributed/test_custom_all_reduce.py` 中两处 fixture 在设置 `communicator.group` 后，补上 `communicator.symm_mem_group = communicator.group`。
+- **新手概念课堂**：测试里用假对象模拟 communicator，但新代码会访问 `symm_mem_group` 属性，假对象没这个字段就报 `AttributeError`。补上就相当于给假人装上缺失的零件。
+- **对你有什么影响**：普通用户无感，CI 上 MNNVL 相关测试不再误报。
 
-### 11. [Bugfix][DSv3.2] Fix DCP ShardQ crash and keep shared indexer layers on DCP path (#69465)
-- **代码层面**：改 `vllm/models/deepseek_v32/attention.py`。`shardq_eligible` 条件加上 `decode_context_parallel_size == 1 or not skip_topk_layers`；`_sparse_indexer_and_attn` 里当 `shardq.gathered_context` 非空时，先对 decode 之后的 token 调 `do_kv_cache_update`；`_forward_sparse_mqa` 里 DCP 下若 `gathered_context` 存在则跳过 `query_gather`。
-- **新手概念课堂**：DCP 把长序列切到多卡，ShardQ 再把 query 也切。两者叠加时，"谁负责把新 token 写进 KV 缓存"和"要不要 gather query"会打架。这个修复明确了分工：ShardQ 步骤自己写 KV、自己换 query，不走老路径。
-- **对你有什么影响**：用 DeepSeek-V3.2 + DCP 长上下文部署时，不再崩溃。
+### 11. [Bugfix][Qwen4Exp][LoRA] Guard fused hc_down_silu path against LoRA-wrapped linear (#71918)
+- **代码层面**：`vllm/models/qwen4_exp/nvidia/hyperconnection.py` 的 `_down_and_inject` 中，把 `isinstance(..., MergedColumnParallelLinear)` 提取为 `is_plain_linear`，并用它同时守卫 SM100 融合路径和 cutedsl 融合路径。
+- **新手概念课堂**：LoRA 会在模块外层包一层 wrapper，此时模块不再是"纯线性层"。融合 kernel 直接读 `module.weight`，会跳过 LoRA 的增量权重，导致结果错误。守卫就是"先确认没被包裹，再走捷径"。
+- **对你有什么影响**：Qwen4Exp 模型启用 LoRA 时，hyperconnection 路径不再静默丢失 LoRA 增量，输出正确。
 
-### 12. [Bugfix][HiSparse] Keep decode top-k rows across ShardQ's token-sharded call (#73601)
-- **代码层面**：改 `tests/v1/attention/test_sparse_mla_backends.py` 等多处测试，给 `SimpleNamespace` 补 `topk_start=0` 字段；新增 `test_sparse_mla_index_group_shares_shardq_rows_after_decode_rows`，参数化 `hisparse`/`mixed`/`return_valid_counts`/`shard_fits`，验证 ShardQ 行在 decode 行之后的索引转换复用逻辑。
-- **新手概念课堂**：稀疏注意力只算 top-k 个最相关的 token。ShardQ 把 token 切给不同卡，每张卡要自己算"我负责的 token 该看哪些 top-k"。如果 decode token 和 shard token 混在一起，索引转换容易串行——这个测试就是确保"各算各的，别串味"。
-- **对你有什么影响**：HiSparse + ShardQ 组合下解码结果正确，不再丢 top-k 行。
+### 12. [Bugfix][XPU][MoE] Fix missing GROUP_SIZE_M and re-tune Intel Arc Pro B60/B70 fused-MoE configs (#73080)
+- **代码层面**：多个 `vllm/model_executor/layers/fused_moe/configs/E=10,N=512,device_name=Intel(R)_Arc(TM)_Pro_B60/B70_Graphics.json` 文件中，为每个 M 档位补上 `GROUP_SIZE_M`（8 或 16），并调整 `BLOCK_SIZE_M/N/K`、`num_warps`、`num_stages`。
+- **新手概念课堂**：Triton kernel 的配置就像"炒菜的灶台参数"——火候（num_warps）、锅大小（BLOCK_SIZE）、翻锅频率（GROUP_SIZE_M）都要匹配食材量（M）。缺了 GROUP_SIZE_M 就像不知道一次炒几份，调度会乱。
+- **对你有什么影响**：在 Intel Arc Pro B60/B70 上跑 MoE 模型，性能提升且不再因缺参数报错。
 
-### 13. [ROCm][Perf][MLA] Fold the decode RoPE + KV-cache write into the AITER fused decode query (#65717)
-- **代码层面**：改 `tests/v1/attention/test_mla_backends.py`，新增 `_kimi_decode_query_inputs`、`_unfused_padded_decode_query`、`_assert_fused_decode_query_close` 等辅助函数，对比"融合 AITER 内核"与"分步 unfused 实现"的输出，容差 `atol=2**-9`、bit 不一致率 < 1%。
-- **新手概念课堂**：RoPE（旋转位置编码）给 token 加位置信息，KV 缓存写入是把算好的 K/V 存起来。以前这两步分开做，现在塞进一个融合内核一次搞定——像把"切菜"和"下锅"合并成一个动作，省一次开火。
-- **对你有什么影响**：在 ROCm + AITER 上跑 Kimi-K2 等 MLA 模型，decode 阶段更快。
+### 13. [Rust Frontend] Export `vllm:mm_cache_queries` and `vllm:mm_cache_hits` (#74264)
+- **代码层面**：`rust/src/chat/src/multimodal/cache.rs` 中，`MultimodalModelInfo` 的缓存查询逻辑新增 `hits` 计数，在命中已有条目、重复项命中（且已缓存）时累加，最后调用 `cache.record_lookups(count, hits)`；测试新增 `mm_cache_counts` 辅助函数验证计数。
+- **新手概念课堂**：就像超市收银台统计"来了多少顾客、多少直接拿现成的"。多模态缓存命中率是评估缓存策略效果的核心指标，必须准确上报。
+- **对你有什么影响**：监控面板上能看到 Rust 前端的多模态缓存查询数和命中数，便于排查"为什么图片重复上传还是很慢"。
 
-### 14. [Bugfix][Frontend] Treat null `chat_template_kwargs` as unset on every route (#74281)
-- **代码层面**：改文档 `reasoning_outputs.md` 和多个测试（`test_custom_chat_template.py`、`test_launch_render.py` 等）。测试从"null 当作显式 False"改为"null 等同未设置，走模板默认"。移除了 `pytest.mark.skip_rust_frontend` 跳过标记。
-- **新手概念课堂**：JSON 里 `null` 和"没传这个字段"语义不同。以前 vLLM 把 `{"enable_thinking": null}` 当成"用户明确关闭思考"，现在当成"用户没表态，按模板默认走"。就像点菜时"不要辣"和"没说要不要辣"是两回事。
-- **对你有什么影响**：前端传 `chat_template_kwargs: {"enable_thinking": null}` 时，行为符合直觉（用模板默认），不再意外关闭思考模式。
+### 14. [KV Offload] Refresh deferred P2P lookups off the scheduler step (#74382)
+- **代码层面**：`tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py` 中，`get_manager` lambda 签名从 `lambda: manager` 改为 `lambda *args, **kwargs: manager`，调用点改为 `spec.get_manager(None)`；新增 `test_refresh_request_resolves_deferred_lookup` 和 `test_refresh_request_after_finish_does_not_commit`，验证 `refresh_request` 在调度步之外把 deferred lookup 转为 committed hit，以及请求结束后 late refresh 不会误提交。
+- **新手概念课堂**：调度器就像交通指挥，如果每个路口都停下来等"远处车辆是否到达"的回复，整个路口就堵了。把 P2P lookup 的刷新挪到调度步之外，指挥就能继续放行其他车。
+- **对你有什么影响**：使用 KV 卸载 + 异步调度的长上下文场景，调度延迟降低，吞吐提升。
 
-### 15. [Bugfix][Pooling] Apply --default-chat-template-kwargs to the Jina reranker instruction (#74008)
-- **代码层面**：改 `vllm/entrypoints/pooling/scoring/io_processor.py` 的 `get_request_factory_online`：若请求里显式有 `instruction` 字段就用请求值（即使是字面量 `"auto"` 也不回退），否则从 `renderer.resolve_chat_params(...)` 读服务器默认的 `instruction`。
-- **新手概念课堂**：Jina reranker 需要一个"任务指令"告诉它怎么排序文档。以前只认请求里传的，服务器默认配置被忽略。修复后，请求没传时用服务器默认——但注意"用户明确传了 auto"不能被当成"没传"。
-- **对你有什么影响**：用 `--default-chat-template-kwargs '{"instruction": "..."}'` 配置 Jina reranker 时，默认指令真正生效。
+### 15. [Rust Frontend] Export `vllm:kv_offload_hint_actions` (#74263)
+- **代码层面**：`rust/src/metrics/src/scheduler/kv_connector/offloading.rs` 的 `DEFINITIONS` 数组新增 `vllm:kv_offload_hint_actions` 计数器定义（labels: `action_type`, `outcome`），测试中补充对应样本和 Prometheus 输出断言。
+- **新手概念课堂**：Hint action 是上层告诉 KV 卸载层"这块可以保留/丢弃"的指令。导出"执行了多少次、结果如何（applied/ignored/rejected）"的指标，就像给指令系统装了计数器。
+- **对你有什么影响**：运维可以通过 Prometheus 监控 KV 卸载提示的执行情况，排查 hint 被拒绝的原因。
 
-### 16. [Bugfix][Nemotron Shortcut] Drop the prebuilt launchers' runtime bit checks (#74566)
-- **代码层面**：改 `tests/models/nemotron_shortcut/test_mixed_fast.py`，删掉 `test_sparse_decode_launcher_checks_once_and_raises_on_a_mismatch` 等测试，移除 `monkeypatch.setattr(mixed_fast, "_FMHA_CHECKED", [True])`。
-- **新手概念课堂**：预编译的 kernel 启动器为了保险，第一次运行时会和 FlashInfer 官方实现逐位对比，不一致就报错。但这个检查本身有开销且只在首次触发，现在测试覆盖足够，决定去掉运行时检查——就像新车上路前做一次全面质检，之后就不再每次启动都质检。
-- **对你有什么影响**：Nemotron Shortcut 模型首次推理少一次额外对比开销，启动略快。
+### 16. [Core] Remove evict_first and reuse BlockPool.deprioritize_blocks (#74537)
+- **代码层面**：`tests/v1/core/test_kv_cache_utils.py` 新增 `test_block_pool_free_and_deprioritize_blocks_ordering` 验证 `free_blocks` + `deprioritize_blocks` 后队列顺序为 `[uncached, deprioritized, LRU]`；`tests/v1/simple_kv_offload/test_scheduler.py` 新增 `test_lazy_store_preserves_leading_uncached_blocks` 验证懒存场景下未缓存块仍排在最前。
+- **新手概念课堂**：空闲块队列像排队领号：新释放的未缓存块应该排最前（马上能用），被卸载的缓存块排中间（保留数据但让位），最久未用的排最后（优先淘汰）。之前的 `evict_first` 逻辑与 `deprioritize_blocks` 重复，统一后语义更清晰。
+- **对你有什么影响**：KV 缓存卸载场景下块复用顺序更合理，减少不必要的重加载和抖动。
 
-### 17. [Doc] Note that --api-key does not cover the SageMaker LoRA /adapters routes (#67557)
-- **代码层面**：只改 `docs/usage/security.md`，在"不需要认证的端点"列表里加上 `POST /adapters` 和 `DELETE /adapters/{adapter_name}`，并注明需要 `--enable-lora` + `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True` 才存在；警告段落也补上这两个路由。
-- **新手概念课堂**：`--api-key` 是门卫，但有些后门（SageMaker 兼容路由）门卫管不到。文档明确告诉你"这些门要自己加锁"——就像家里前门装了锁，但后门没装，得自己注意。
-- **对你有什么影响**：如果你在生产环境开了动态 LoRA 加载，务必用反向代理或网络隔离保护 `/adapters` 路由，别只依赖 `--api-key`。
+### 17. [Model][DSv4.1] Restore the stock path on SM90 (#74658)
+- **代码层面**：`.buildkite/test_areas/models_basic.yaml` 删除 SM80/SM90 Decode 的 nightly job；`tests/models/deepseek_v41/nvidia/specialized_decode/ampere/test_all_gather.py` 删除 `test_hopper_column_gathers`；删除 `tests/models/deepseek_v41/nvidia/specialized_decode/hopper/test_mhc_all_reduce.py` 整个文件；相关代码路径回退到 stock 实现。
+- **新手概念课堂**：就像某条专用高速路（Hopper 专用 kernel）维护成本高、收益不确定，决定先关闭，车辆走通用道路（stock 路径）。这是"专用优化 vs 通用正确"的典型权衡。
+- **对你有什么影响**：在 H100（SM90）上跑 DeepSeek-V4.1 时走通用路径，行为更可预测，但可能失去部分专用优化性能。
 
-### 18. [ROCm][Perf][Attention] AITER gluon attention backend for Qwen3.8-27B (#65248)
-- **代码层面**：新增测试 `tests/v1/attention/test_rocm_aiter_fa_gluon.py`（185 行），参数化测试 `pa_gluon_supports`（head 数、KV head 数、head size、KV dtype、shuffle 布局）和选择器逻辑。核心是 `ROCM_AITER_FA_GLUON` 后端在 gfx950 + shuffle KV 布局 + Qwen3.8 配置下被选中。
-- **新手概念课堂**：Gluon 是 AMD AITER 库里的高性能注意力内核。它只对特定形状（如 24 heads / 4 KV heads / head_size 256）和特定硬件（gfx950）有效，所以需要一个"选择器"决定何时启用——就像专用工具只对特定螺丝好用。
-- **对你有什么影响**：在 MI355X（gfx950）上跑 Qwen3.8-27B 且开启 shuffle KV 布局时，decode 自动走 Gluon 内核提速。
+### 18. [Recipe][ROCm] DeepSeek-V4.1-Flash: MI355X AgentX presets on the main nightly (InferenceX #5603) (#74797)
+- **代码层面**：`recipes/models/deepseek-ai/DeepSeek-V4.1-Flash.yaml` 更新 `date_updated`，`mi355x_agentx` preset 的 source 从 InferenceX #5195 改为 #5603，image 从分支构建改为 main nightly `a7969e711`，删除 `c2_tp4` 等旧并发点，更新 description 中的并发范围描述。
+- **新手概念课堂**：Recipe 就像"菜谱"——告诉用户在特定硬件上用什么镜像、什么参数跑模型。这次更新把"私人定制版镜像"换成"官方 nightly 镜像"，降低了复现门槛。
+- **对你有什么影响**：在 AMD MI355X 上部署 DeepSeek-V4.1-Flash 时，可直接用官方 nightly 镜像，无需寻找特定分支构建。
 
-### 19. [Model] Add Clipstral (#74062)
-- **代码层面**：改 `docs/design/mm_processing.md`（加 `mistral_contrastive` 一行）、`docs/models/pooling_models/embed.md`（加 `MistralContrastiveModel` 一行）、`examples/pooling/embed/vision_embedding_offline.py`（新增 `run_clipstral` 示例，演示文本/图像/视频嵌入）。
-- **新手概念课堂**：Clipstral 是 Mistral 的多模态嵌入模型——把文本、图片、视频映射到同一个向量空间，方便做检索。就像给所有内容发"统一格式的身份证号"，相似内容号码相近。
-- **对你有什么影响**：可以用 vLLM 直接部署 `mistralai/Mistral-Multimodal-Embed-1B` 做多模态检索/推荐。
+### 19. [MM] Support mm_device_do_normalize for DeepSeek-VL2 (#72717)
+- **代码层面**：`docs/design/mm_processing.md` 表格新增 `deepseek-vl2` 行；`tests/models/multimodal/generation_ppl_test/ppl_utils.py` 的 `vqa_ppl_test` 新增 `chat_template` 参数；新增 `tests/models/multimodal/generation_ppl_test/test_deepseek_vl2.py`，包含 DeepSeek-VL2 的 chat template 和 `mm_device_do_normalize` 参数化测试。
+- **新手概念课堂**：图像归一化（减均值除方差）传统在 CPU 做，但多模态模型输入量大，CPU 成为瓶颈。`mm_device_do_normalize` 把归一化搬到 GPU，就像"在厨房直接切菜而不是运到客厅再切"。
+- **对你有什么影响**：使用 DeepSeek-VL2 模型时，可开启设备端归一化加速图像预处理，PPL 测试保证数值等价。
 
-### 20. [Refactor][EEP] Make weight transfer and standby group setup overridable (#72455)
-- **代码层面**：改 `vllm/config/parallel.py`（NIXL 检查加 `not current_platform.is_out_of_tree()` 条件）和 `vllm/distributed/elastic_ep/elastic_execute.py`（把模块级函数 `batch_transfer_weights` 改成类方法 `_transfer_non_expert_weights`，便于子类覆盖）。
-- **新手概念课堂**：Elastic EP 是"弹性专家并行"——训练/推理时动态增减 GPU 上的专家。权重需要在 GPU 间搬运，以前搬运逻辑写死，现在抽成可覆盖的方法，方便不同平台（如非 CUDA）用自己的通信方式。
-- **对你有什么影响**：如果你在树外（out-of-tree）平台或自定义插件里扩展 Elastic EP，可以继承并覆盖权重搬运逻辑，不用改 vLLM 源码。
+### 20. [Bugfix][EC] Preserve republished filesystem entries after a read miss (#74540)
+- **代码层面**：`tests/v1/ec_connector/unit/tiering/test_filesystem.py` 新增 `test_missing_reads_preserve_republished_entry`，用 `SplitPollExecutor` 逐次投递 I/O 完成事件，模拟"两次读失败后、poll 之前对端重新发布同 key"的场景，断言第一次失败 poll 后索引不包含该 key，重新 lookup 后第二次 poll 失败也不应清除已重新发布的索引。`vllm/distributed/ec_transfer/ec_connector/tiering/executor.py` 相应修改完成事件的索引更新逻辑。
+- **新手概念课堂**：就像你点了外卖（读文件），送餐失败（read miss），但邻居同时帮你重新下单了同一份（republish）。如果失败通知把你新下的单也取消了，就白忙一场。修复就是"失败通知只清理它自己对应的那次请求"。
+- **对你有什么影响**：使用 EC（弹性缓存）文件系统分层时，并发读写同一 key 不会再因过期失败通知而丢失有效条目，减少重复 I/O。
 
 ## sglang
 ## 💡 今日关键词
 
-- **关键词：AMD/ROCm 异构适配（gfx950、AITER、HIP）**
-  - **一句话通俗解释**：让同一套推理代码在 AMD 显卡上也能跑得又快又对，比如把 MoE 专家层的计算交给 AMD 专门的算子库。
-  - **为什么社区在关注**：今天至少 3 个 commit（dspark 验证内核、Ergo MXFP4 检查点、HIP warp 数上限）都在修/开 AMD 路径，说明 SGLang 正把 AMD MI350 系列当成一等公民，异构计算不再是"顺便支持"。
-  - **对新手意味着什么**：如果你在学 GPU 编程，Triton/HIP 的跨厂商差异（warp 是 64 lane 还是 32 lane、block_m 分块选择）是稀缺技能，能直接参与开源贡献。
+- **关键词：PD 分离（Prefill-Decode Disaggregation）**
+  - 一句话通俗解释：把"读题算答案"（Prefill）和"逐字写答案"（Decode）拆到两台机器上跑，各自优化。
+  - 为什么社区在关注：今天有 4 个 commit（#55984、#43533、#58623、#58680）都在修 PD 分离的传输字节计算、混合 KV 池、模拟器和性能测试，说明 PD 分离已经从"能用"进入"大规模生产调优"阶段。
+  - 对新手意味着什么：如果你在做推理系统，PD 分离的 KV 传输、内存布局是必学方向，岗位需求大且门槛高，值得投入。
 
-- **关键词：投机解码 + 采样验证（Speculative Verification / DFLASH / DSPARK）**
-  - **一句话通俗解释**：先让"小模型"快速猜几个 token，再由"大模型"一次性批量验证对不对，猜对就白赚速度。
-  - **为什么社区在关注**：Commit 3 让 SynthID 水印能在投机验证路径上工作，Commit 1/11 涉及 DSPARK/DFLASH 的验证内核和默认参数，说明"投机解码要兼容所有采样特性"是当前主战场。
-  - **对新手意味着什么**：投机解码是推理加速最热的方向之一，理解"接受/拒绝采样"和"分布一致性"是进入这个领域的门槛，值得动手写个玩具实现。
+- **关键词：AMD/ROCm 异构适配**
+  - 一句话通俗解释：让同一套代码也能在 AMD 显卡上高效运行。
+  - 为什么社区在关注：今天至少 5 个 commit（#58696、#58633、#58076、#57854、#58643）都是 AMD 相关，涵盖融合 kernel、流水线深度、AITER 版本升级，说明 AMD 生态正在快速补齐。
+  - 对新手意味着什么：如果你会写 Triton/HIP kernel，AMD 方向竞争比 NVIDIA 少、机会多，是差异化竞争力。
 
-- **关键词：显存/内存分层管理（Layerwise Offload、HiCache、Auto Residency）**
-  - **一句话通俗解释**：模型太大放不进显存时，把权重按层搬到 CPU 内存或磁盘，用的时候再搬回来，像"图书馆借书"。
-  - **为什么社区在关注**：Commit 4/5 修的是"分层卸载的字节统计和驻留规划"，Commit 7 是 NPU 上的 HiCache 多机测试——显存永远是瓶颈，谁把搬运算得准谁就快。
-  - **对新手意味着什么**：内存管理是推理系统的"隐形性能杀手"，学会读 `untyped_storage().nbytes()` 这类底层细节，能让你在优化时少踩大坑。
+- **关键词：MoE 融合 kernel 优化**
+  - 一句话通俗解释：把多个小算子"打包"成一个 GPU 内核一次算完，减少来回读写内存。
+  - 为什么社区在关注：#58696、#58633 把 RMSNorm 和加权求和融合，#47502 修 TRT-LLM 路由，说明 MoE 模型的算子融合是性能优化主战场。
+  - 对新手意味着什么：学会读 Triton kernel 并理解"融合为什么快"，是进入推理性能优化的最佳切入点。
 
-- **关键词：量化精度与混合精度（MXFP4、ModelSlim、W8A8）**
-  - **一句话通俗解释**：把模型权重从 16 位压到 4 位/8 位，省显存省带宽，但要小心精度掉太多。
-  - **为什么社区在关注**：Commit 2 启用 MXFP4 检查点，Commit 14 支持"gate/up 用不同精度"的混合量化，Commit 15 更新量化模型的准确率基线——量化是让大模型跑在消费级硬件上的关键。
-  - **对新手意味着什么**：量化是"性价比"最高的优化手段，理解 block scale、E8M0、per-channel/per-tensor 的区别，是进入模型压缩领域的敲门砖。
+- **关键词：FP4 量化与 PTX 内联汇编**
+  - 一句话通俗解释：用 4 位存一个数（比 16 位省 4 倍内存），并手写 GPU 汇编做超快解码。
+  - 为什么社区在关注：#53503 用 PTX 内联汇编把 FP4 键解码成 BF16，说明低比特量化正在从研究走向生产。
+  - 对新手意味着什么：量化是模型压缩的核心技能，理解"位操作 + 缩放因子"的数学原理比背 API 更重要。
 
-- **关键词：安全与边界校验（chat template 注入、请求 ID 保留前缀）**
-  - **一句话通俗解释**：防止客户端通过特殊请求"越权"，比如塞一个恶意 Jinja 模板或伪造健康检查请求。
-  - **为什么社区在关注**：Commit 12 让 `--trust-request-chat-template` 在所有渲染路由生效，Commit 20 拒绝客户端伪造健康检查 rid——服务化部署后，安全边界比性能更致命。
-  - **对新手意味着什么**：写服务端代码时，"默认拒绝、显式信任"是黄金法则，这类 commit 是学习如何设计安全 API 的好教材。
+- **关键词：NPU（昇腾）生态建设**
+  - 一句话通俗解释：让模型也能在华为昇腾芯片上跑。
+  - 为什么社区在关注：#53667、#58680、#44321 三个 NPU commit，说明国产芯片的推理支持正在系统化。
+  - 对新手意味着什么：国内昇腾岗位需求增长快，懂 NPU 后端适配的人才稀缺。
 
 ## 🧪 重要知识点 & 动手实验
 
-- **知识点 1：投机解码中的"接受/拒绝采样"（Speculative Decoding Verification）**
-  - **是什么**：小模型先猜 k 个 token，大模型对每个位置算出概率，用 `min(1, p_target/p_draft)` 的概率决定接受还是拒绝，拒绝时从修正分布重采样。
-  - **为什么重要**：这是投机解码数学正确性的核心——如果接受规则写错，输出分布就不再等于大模型的真实分布，水印、logprob 全都会错。Commit 3 就是在保证"水印 + 投机验证"下分布仍正确。
-  - **动手试试**：写一个 30 行的玩具验证器，对比"投机验证"和"直接采样"的分布是否一致：
-    ```python
-    import torch, collections
-    torch.manual_seed(0)
-    p_target = torch.tensor([0.1, 0.3, 0.4, 0.2])   # 大模型分布
-    p_draft  = torch.tensor([0.2, 0.2, 0.3, 0.3])   # 小模型分布
-
-    def speculative(p_t, p_d):
-        # 从 draft 采样一个 token
-        tok = torch.multinomial(p_d, 1).item()
-        # 接受概率 min(1, p_t/p_d)
-        accept = torch.rand(1).item() < min(1.0, (p_t[tok]/p_d[tok]).item())
-        if accept:
-            return tok
-        # 拒绝：从 max(0, p_t - p_d) 归一化后的分布重采样
-        resid = torch.clamp(p_t - p_d, min=0)
-        resid = resid / resid.sum()
-        return torch.multinomial(resid, 1).item()
-
-    c_spec = collections.Counter(speculative(p_target, p_draft) for _ in range(20000))
-    c_direct = collections.Counter(torch.multinomial(p_target, 1).item() for _ in range(20000))
-    print("speculative:", [round(c_spec[i]/20000, 3) for i in range(4)])
-    print("direct     :", [round(c_direct[i]/20000, 3) for i in range(4)])
-    ```
-  - **预期结果**：两组频率都接近 `[0.1, 0.3, 0.4, 0.2]`。如果只做"接受/拒绝"而不做残差重采样，分布会偏向 draft，你会看到偏差——这就理解了为什么 Commit 3 要仔细处理"bonus token 和 correction token"。
-
-- **知识点 2：PyTorch 张量视图与存储（Storage）——为什么"分割的 QKV 只算一次"**
-  - **是什么**：`tensor.untyped_storage()` 是底层内存块，多个 view（如 `fused[:n]`、`fused[n:2n]`）共享同一块 storage，`numel()*itemsize` 才是这个视图实际占用的字节。
-  - **为什么重要**：Commit 5 修的就是"把三个 view 的 storage 大小各算一遍导致显存预算被高估 3 倍"。不懂这个，写内存统计代码会系统性多算，导致该 pin 的权重没 pin 住。
+- **知识点 1：KV 传输字节数为什么要按"每个 state 组件自己的长度"算**
+  - **是什么**：PD 分离时，Prefill 机器要把 KV 缓存传给 Decode 机器，需要统计"传了多少字节"用于监控/计费。Commit #55984 修了一个 bug：原来把所有 state 组件的长度加总后乘以索引数，但不同组件（如 DSA 主索引、DSA 尾部、KDA 状态）长度完全不同，混算会算出错误字节数。
+  - **为什么重要**：如果字节数算错，监控指标失真、限流/计费出错；更严重的是像 DSA_TAIL 这种"一个 ring row 分两段"的特殊结构，直接按索引数乘会算错几十倍。不懂这个坑，排查"为什么带宽监控对不上"会卡很久。
   - **动手试试**：
     ```python
-    import torch
-    fused = torch.zeros(24, 8)           # 24*8*4 = 768 字节
-    q, k, v = fused[:8], fused[8:16], fused[16:]
-    print("fused storage bytes:", fused.untyped_storage().nbytes())   # 768
-    print("q storage bytes    :", q.untyped_storage().nbytes())       # 768（错！）
-    print("q numel*itemsize   :", q.numel()*q.element_size())        # 256（对）
-    # 正确统计三个 view 总占用：
-    print("sum of views (正确):", sum(t.numel()*t.element_size() for t in (q,k,v)))  # 768
-    ```
-  - **预期结果**：`q.untyped_storage().nbytes()` 返回 768（整块 storage），而 `q.numel()*element_size()` 返回 256。你会明白 Commit 5 的 `tensor_bytes = tensor.numel() * dtype.itemsize` 为什么要这样写。
+    # 模拟 commit 的逻辑：按组件分别计算
+    kv_item_lens = [128, 128]          # 每个 KV 索引占 128 字节
+    state_item_lens = [[64], [32, 32]] # 两个 state 组件，第二个分两段
+    state_types = ["DSA", "DSA_TAIL"]
 
-- **知识点 3：Triton 的 warp 数与 AMD/NVIDIA 差异**
-  - **是什么**：Triton kernel 启动时 `num_warps` 参数决定每个 workgroup 有多少 warp；NVIDIA 一个 warp 32 线程、最多 32 warp；AMD 一个 warp 64 线程、最多 16 warp。超过上限会编译失败。
-  - **为什么重要**：Commit 2 的 `_MAX_WARPS = 16 if is_hip() else 32` 就是硬编码了这个硬件差异。写跨平台 Triton kernel 不处理这个，在 AMD 上会直接报错。
-  - **动手试试**：在 NVIDIA GPU 上跑一个最小 Triton kernel，故意设 `num_warps=64` 看报错：
+    # 旧逻辑（错误）：所有 state 长度相加再乘索引数
+    old_total = sum(x for comp in state_item_lens for x in comp) * 10
+
+    # 新逻辑（正确）：每个组件单独算
+    new_total = 0
+    for i, comp in enumerate(state_item_lens):
+        item_bytes = sum(comp)
+        if state_types[i] == "DSA_TAIL":
+            num_indices = 10 // 2  # ring_size=2，两段合一条
+            item_bytes //= 2
+        else:
+            num_indices = 10
+        new_total += num_indices * item_bytes
+    print("旧:", old_total, "新:", new_total)
+    ```
+  - **预期结果**：看到旧逻辑和新逻辑数字不同，理解"混合结构必须按组件分别计算"。
+
+- **知识点 2：Triton kernel 融合——把 RMSNorm 和加法塞进一次内存读写**
+  - **是什么**：RMSNorm 是 `x / sqrt(mean(x²)) * w`，加法是 `a + b`。分开跑要读两次写两次显存；融合后一次读入、一次算出、一次写出。Commit #58633 把"共享专家 RMSNorm + 路由输出相加"合成一个 kernel。
+  - **为什么重要**：GPU 瓶颈常是显存带宽而非算力，减少读写次数直接提速。融合时要注意"精度顺序"——commit 里特意写 `.to(tl.bfloat16).to(tl.float32)` 来匹配"先存 BF16 再相加"的原始行为，否则数值会漂移。
+  - **动手试试**：
     ```python
     import torch, triton, triton.language as tl
 
     @triton.jit
-    def add_kernel(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
+    def fused_norm_add(x_ptr, w_ptr, add_ptr, out_ptr, N, eps, BLOCK: tl.constexpr):
         pid = tl.program_id(0)
         offs = pid * BLOCK + tl.arange(0, BLOCK)
-        mask = offs < n
-        tl.store(y_ptr + offs, tl.load(x_ptr + offs, mask=mask) + 1, mask=mask)
+        mask = offs < N
+        x = tl.load(x_ptr + offs, mask=mask).to(tl.float32)
+        w = tl.load(w_ptr + offs, mask=mask).to(tl.float32)
+        rms = tl.sqrt(tl.sum(x * x) / N + eps)
+        a = (x / rms * w).to(tl.bfloat16).to(tl.float32)
+        r = tl.load(add_ptr + offs, mask=mask).to(tl.float32)
+        tl.store(out_ptr + offs, (a + r).to(tl.bfloat16), mask=mask)
 
-    x = torch.arange(1024, device="cuda", dtype=torch.float32)
-    y = torch.empty_like(x)
-    add_kernel[(4,)](x, y, 1024, BLOCK=256, num_warps=64)  # 预期报错
+    N = 1024
+    x = torch.randn(N, dtype=torch.bfloat16, device='cuda')
+    w = torch.ones(N, dtype=torch.bfloat16, device='cuda')
+    add = torch.randn(N, dtype=torch.bfloat16, device='cuda')
+    out = torch.empty_like(x)
+    fused_norm_add[(1,)](x, w, add, out, N, 1e-6, BLOCK=1024)
+    print("融合结果前5个:", out[:5])
     ```
-  - **预期结果**：报 `num_warps must be a power of 2` 或超过硬件上限的编译错误；改成 `num_warps=8` 就通过。这让你理解为什么需要 `_MAX_WARPS` 这种平台判断。
+  - **预期结果**：能跑出结果，且对比"分开做 norm 再 add"数值几乎一致。
 
-- **知识点 4：环境变量 `setdefault` 与"尊重用户配置"**
-  - **是什么**：`os.environ["X"] = "8"` 会无条件覆盖用户设置；`os.environ.setdefault("X", "8")` 只在用户没设置时才写入默认值。
-  - **为什么重要**：Commit 6 把 `CUDA_DEVICE_MAX_CONNECTIONS` 从强制覆盖改成 `setdefault`。如果用户为了调试 NCCL 特意设了别的值，旧代码会悄悄改掉，导致难以排查的性能问题。
-  - **动手试试**：
-    ```bash
-    python -c 'import os; os.environ["CUDA_DEVICE_MAX_CONNECTIONS"]="16"; os.environ.setdefault("CUDA_DEVICE_MAX_CONNECTIONS","8"); print(os.environ["CUDA_DEVICE_MAX_CONNECTIONS"])'
-    # 输出 16（尊重用户）
-    python -c 'import os; os.environ.setdefault("CUDA_DEVICE_MAX_CONNECTIONS","8"); print(os.environ["CUDA_DEVICE_MAX_CONNECTIONS"])'
-    # 输出 8（用默认值）
-    ```
-  - **预期结果**：第一条输出 16，第二条输出 8。你会理解"默认值"和"强制值"的语义差别，以及为什么库代码应该用 `setdefault`。
-
-- **知识点 5：MoE 的 ReLU² 专家与"每路由独立归一化"为什么不能融合进 GEMM epilogue**
-  - **是什么**：Commit 2 里 Ergo 的专家是 `ReLU(x)²` 的 MLP，且每个专家输出要先做 RMSNorm 再按 top-k 权重求和。因为 RMSNorm 是非线性的，不能先求和再归一化，所以必须每个路由单独算一行。
-  - **为什么重要**：这是 MoE 推理的经典陷阱——很多人以为 epilogue 里能顺手做 top-k 加权求和，但遇到非线性后处理就必须拆开。理解这一点能帮你读懂各种 MoE kernel 的"为什么这么设计"。
+- **知识点 3：FP4 量化——为什么 4 位能表示一个数**
+  - **是什么**：FP4（e2m1）用 1 位符号 + 2 位指数 + 1 位尾数表示一个数，再乘一个共享的块缩放因子（e8m0 指数）。Commit #53503 用 PTX 指令 `prmt`、`fma.rn.bf16x2` 把 4 位码快速解成 BF16。
+  - **为什么重要**：FP4 把 KV 缓存压到 1/4，长上下文场景显存直接省 75%。但解码必须"位精确"——commit 注释里强调 `-0.0` 也要一致，否则训练/推理数值对不上。
   - **动手试试**：
     ```python
-    import torch
-    torch.manual_seed(0)
-    # 两个路由的输出
-    r1 = torch.randn(4, 8)
-    r2 = torch.randn(4, 8)
-    w1, w2 = 0.6, 0.4
-    def rms(x): return x / x.pow(2).mean(-1, keepdim=True).sqrt().clamp(min=1e-6)
-    # 正确：先各自归一化再加权
-    correct = w1*rms(r1) + w2*rms(r2)
-    # 错误：先加权求和再归一化
-    wrong = rms(w1*r1 + w2*r2)
-    print("max diff:", (correct - wrong).abs().max().item())
+    # 手动模拟 e2m1 解码（不依赖 GPU）
+    def e2m1_decode(code: int) -> float:
+        sign = (code >> 3) & 1
+        exp = (code >> 1) & 3
+        mant = code & 1
+        # e2m1: exp==0 -> subnormal, 否则 2^(exp-1) * (1 + mant/2)
+        if exp == 0:
+            val = 0.5 * mant
+        else:
+            val = (2 ** (exp - 1)) * (1 + mant * 0.5)
+        return -val if sign else val
+
+    for code in range(16):
+        print(f"code={code:04b} -> {e2m1_decode(code)}")
     ```
-  - **预期结果**：`max diff` 明显大于 0（约 0.1~0.5），说明两种顺序不等价。这就解释了 Commit 2 为什么要"每路由一行、用 stage-2 的求和当拷贝"。
+  - **预期结果**：打印出 16 个值，包括 0、±0.5、±1、±1.5、±2、±3、±4、±6，理解"4 位能表达 16 个离散值"。
+
+- **知识点 4：排序的比较函数为什么必须是"全序"**
+  - **是什么**：Rust 的 `sort_by` 要求比较函数满足全序（任意两元素可比、传递、反对称），否则会 panic。Commit #58642 修了路由器的负载比较器：有估算队列时间的 worker 按估算比，没估算的按等待 token 比，混在一起就不满足传递性。
+  - **为什么重要**：这不是理论问题——混合集群里有些 worker 空闲没上报估算值，排序时直接 panic 导致请求任务崩溃。理解"为什么不能随便写比较函数"能避免线上事故。
+  - **动手试试**：
+    ```python
+    # 演示非全序导致排序不一致
+    workers = [
+        {"id": "A", "est": 5.0, "waiting": 100},  # 有估算
+        {"id": "B", "est": 10.0, "waiting": 50},  # 有估算
+        {"id": "C", "est": None, "waiting": 75},  # 无估算
+    ]
+    def cmp(a, b):
+        if a["est"] is not None and b["est"] is not None:
+            return -1 if a["est"] < b["est"] else 1
+        return -1 if a["waiting"] < b["waiting"] else 1
+    # A vs B: A赢(est小); B vs C: B赢(waiting小); A vs C: A输(waiting大) -> 环！
+    print("A<B?", cmp(workers[0], workers[1]) < 0)
+    print("B<C?", cmp(workers[1], workers[2]) < 0)
+    print("C<A?", cmp(workers[2], workers[0]) < 0)  # True -> 循环，违反传递性
+    ```
+  - **预期结果**：看到 A<B、B<C、C<A 同时成立，理解"比较函数会形成环"。
+
+- **知识点 5：模拟器里的 PP（流水线并行）为什么要把页面字节"还原"成完整模型**
+  - **是什么**：PP 把模型层分到多张卡，每张卡只存一部分层。Commit #58623 修了模拟器：计算 KV 传输字节时，单卡只看到自己那部分层的字节，需要按"该阶段占总层数比例"还原成完整模型字节，否则估算带宽偏小。
+  - **为什么重要**：模拟器用来预测真实性能，如果字节算错，预测的传输时间就不准，选型/扩容决策会错。
+  - **动手试试**：
+    ```python
+    # 模拟 PP 场景下页面字节还原
+    total_layers = 80
+    pp_size = 4
+    local_page_bytes = 1024  # 单卡上看到的字节
+    # 假设每阶段层数相等
+    stage_layers = total_layers // pp_size
+    full_page_bytes = round(local_page_bytes / (stage_layers / total_layers))
+    print(f"单卡看到 {local_page_bytes} 字节 -> 完整模型 {full_page_bytes} 字节")
+    ```
+  - **预期结果**：看到还原后的字节数 = 单卡字节 × pp_size，理解"分片要还原"。
 
 ## 🔥 重要更新
 
-- **Commit 3（SynthID 水印支持投机验证）**：水印和投机解码过去互相排斥，现在 DFLASH/DSPARK/EAGLE 都能带水印，这对需要内容溯源的商用部署是里程碑。
-- **Commit 20（拒绝客户端伪造健康检查 rid）**：一个安全修复——过去客户端可以用保留前缀的 rid 干扰调度器，现在只有服务端 mint 的 rid 才被承认，生产环境必须升级。
-- **Commit 12（`--trust-request-chat-template` 全路由生效）**：之前只在部分路由校验，存在绕过风险；现在所有渲染 chat template 的入口统一把关，安全边界补齐。
-- **Commit 13（LoRA 参数改名 `max_loras_per_batch` → `max_device_loras`，`max_loaded_loras` → `max_host_loras`）**：破坏性改名但语义更清晰（区分 GPU 槽位和 CPU 缓存），升级时需同步改启动脚本。
+- **#55984（PD 传输字节计算修复）**：修复了混合 state 结构（DSA/DSA_TAIL）下传输字节统计错误，直接影响 PD 分离的监控和限流准确性，生产环境必看。
+- **#43533（PD/HiSparse 混合 DSA KV 池支持）**：让 GLM-5.3-Flash 这类混合 DSA/KDA 模型能在 PD 分离下用 HiSparse，把 DSA KV 放主机内存、KDA 状态留 GPU，是长上下文高并发的关键能力。
+- **#58642（路由器排序 panic 修复）**：修复了混合集群下 `sort_by` 因比较函数非全序导致的 panic，是线上稳定性问题，用 sgl-router 的团队应关注。
+- **#47502（FP8 TRT-LLM 路由修复）**：修了"仅 padding 边界"时错误退回标准路由的性能退化，MoE + FP8 + TRT-LLM 组合的团队受益。
 
 ## 📋 逐条解读
 
-### 1. [Fix] [AMD] dspark: Run the dspark draft block on the draft SWA verify kernel (#58364)
-- **代码层面**：`triton_backend.py` 里把 `spec_algorithm.is_dflash()` 改成 `is_dflash_family()`，让 DSPARK 这类"DFLASH 家族"算法也走 AMD 上的 draft SWA 验证内核。
-- **新手概念课堂**：SWA = Sliding Window Attention（滑动窗口注意力），只关注最近 N 个 token。draft 模型（小模型）验证时用专门的 kernel 更快，但之前只对 DFLASH 精确匹配开，DSPARK 漏了。
-- **对你有什么影响**：AMD 用户跑 DSPARK 投机解码时不再走慢路径，速度提升且结果正确。
+### 1. [Fix] pd: Size each state component's transfer bytes by its own item lengths (#55984)
+- **代码层面**：改 `disaggregation/common/conn.py`。删掉 `state_item_lens_sum`（所有 state 长度总和），新增 `_transfer_state_bytes` 字段；`_record_transfer_indices` 里改为按每个 state 组件的 `state_types[i]` 和 `state_item_lens[i]` 单独算字节，DSA_TAIL 特殊处理（ring row 两段合一），DSA 分片时只算本 rank 的页。
+- **新手概念课堂**：就像寄快递，以前把所有包裹尺寸加总再乘件数（错），现在每个包裹按自己的尺寸算（对）。DSA_TAIL 像"一个箱子拆成两半寄"，要合并算一个。
+- **对你有什么影响**：PD 分离的带宽监控数字变准确了，限流/计费不再偏。
 
-### 2. [Feat] [AMD] ergo: Enable ergo mxfp4 checkpoint with tep on gfx950 (#58301)
-- **代码层面**：新增 `ergo_relu2_routes.py`，用 AITER 的两阶段 MoE 实现"每路由独立 ReLU² + RMSNorm"，并修正 Triton 的 `_MAX_WARPS` 在 AMD 上为 16。
-- **新手概念课堂**：MXFP4 是一种 4 位浮点量化格式（带 E8M0 块缩放因子）；"两阶段 MoE"指先算 up 投影再算 down 投影，中间用 stage-2 的"求和"当拷贝技巧实现每路由一行。
-- **对你有什么影响**：在 AMD gfx950 上能加载 Amazon Ergo 的 MXFP4 检查点并正确推理，之前会报错或结果错。
+### 2. [Feat] model/ergo: Enable guarded Prims-TS attention and probability kernels (#54807)
+- **代码层面**：改 `trtllm_mha_backend.py`，新增 `_init_prims_ts` 和 `_prims_ts_kv_layout_compatible`，在满足计算能力、KV 布局、batch size（≤64）、KV head 数（≥4）等条件时才启用 Prims-TS 内核；docs 里删掉两个手动开关环境变量。
+- **新手概念课堂**：像"自动挡"——以前要手动拨开关（环境变量）才能用新引擎，现在系统检测路况（硬件、布局、batch）自动决定用不用，避免新手误用导致慢或错。
+- **对你有什么影响**：Ergo 模型在合适硬件上自动获得更快注意力内核，不用手动配环境变量。
 
-### 3. [Feat] sampling: Support watermarks in sampled speculative verification (#56417)
-- **代码层面**：`synthid_triton.py` 增加 `.contiguous()` 保证输入连续；文档更新说明 DFLASH 也支持水印，且 `--speculative-use-rejection-sampling` 不再必需；新增 `CustomSpecAlgo.supports_watermark_block_verify()` 扩展点。
-- **新手概念课堂**：水印（watermarking）是在采样时按密钥偏置 token 选择，让检测器能识别"这段文本是 AI 生成的"；投机验证必须保证水印后的分布仍被正确采样，否则水印失效。
-- **对你有什么影响**：开启水印后可以用 DFLASH/EAGLE 投机加速，不再被迫关闭水印或关掉投机。
+### 3. [Feat] model/ergo: Add host-backed routed experts for single-node serving (#54788)
+- **代码层面**：新增 `host_backed_experts.py`（490 行），`fused_moe_triton/layer.py` 加 `host_backed_weights` 参数，检查与 paged experts/KT-EP/MegaMoE 互斥，用 pinned host memory 存专家权重并通过 CUDA view 访问。
+- **新手概念课堂**：GPU 显存不够放所有专家权重时，把不常用的放主机内存（pinned，方便 GPU 直接读），像"书桌放不下，把大部头放书架上，需要时再拿"。
+- **对你有什么影响**：单机部署大 MoE 模型时，显存压力降低，能跑更大的模型。
 
-### 4. [Test] diffusion: Add residency planner tests and unpack the four-field layerwise tuning (#58166)
-- **代码层面**：`auto_residency.py` 里 `layerwise_tuning_of` 回调返回值从 3 元组改成 4 元组（多解包一个字段），并新增大量单元测试覆盖驻留规划。
-- **新手概念课堂**：驻留规划（residency planning）决定"这一层权重放 GPU、放 CPU 还是放磁盘"；四字段调优大概是 `(预取量, ?, 驻留策略, ?)`，多出的字段用于更细粒度控制。
-- **对你有什么影响**：diffusion 模型（如 FLUX）的自动显存/内存分层更可预测，测试覆盖提升意味着回归 bug 更少。
+### 4. [Perf] diffusion/qwen-image-2.1: Build the VAE decoder's JIT modules together at mount (#52638)
+- **代码层面**：`bias_residual_add_jit.py` 和 `channel_rmsnorm_silu_nhwc_jit.py` 新增 `*_builder` 工厂函数，返回 `functools.partial`，供 `parallel_compile` 并行编译多个 JIT 模块。
+- **新手概念课堂**：以前每个 kernel 第一次用时才编译（像"点菜才现做"），现在把菜单一次交给厨房并行做（"预制备餐"），首次请求不卡。
+- **对你有什么影响**：Qwen-Image 2.1 的 VAE 解码首次调用更快，冷启动延迟降低。
 
-### 5. [Fix] diffusion: Count split checkpoint views once in layerwise mapped bytes (#58179)
-- **代码层面**：`layerwise_offload.py` 的 `_layer_byte_totals` 改用 `tensor.numel()*dtype.itemsize` 而非 `untyped_storage().nbytes()` 统计映射字节，避免共享 storage 的 view 被重复计算。
-- **新手概念课堂**：见"知识点 2"——`untyped_storage()` 是整块内存，多个 view 共享它；统计单个 view 占用必须用 `numel()`。
-- **对你有什么影响**：分层卸载时显存预算不再被高估 3 倍，能 pin 更多权重到 CPU，减少重复拷贝，推理更快。
+### 5. [Perf] [NVIDIA] dsv41-flash: Decode paged Indexer fp4 keys to bf16 with packed PTX (#53503)
+- **代码层面**：`fp4_indexer.py` 用 `tl.inline_asm_elementwise` 写 PTX 内联汇编，`prmt`/`and`/`mad`/`fma.rn.bf16x2` 把 4 位 FP4 码两两解成 BF16，替代原来的 Triton 逐位运算；加对齐断言（`data_ptr() % 4 == 0`）。
+- **新手概念课堂**：FP4 像"压缩饼干"，PTX 汇编像"专用开罐器"——用硬件原生指令一次开两个，比软件逐个拆快得多。
+- **对你有什么影响**：DeepSeek V4.1 Flash 的 Indexer 解码更快，长上下文检索提速。
 
-### 6. [Fix] engine: Respect CUDA_DEVICE_MAX_CONNECTIONS at launch (#58257)
-- **代码层面**：`engine.py` 把 `os.environ["CUDA_DEVICE_MAX_CONNECTIONS"] = "8"` 改成 `os.environ.setdefault(..., "8")`。
-- **新手概念课堂**：见"知识点 4"——`setdefault` 只在变量未设置时写入，尊重用户显式配置。
-- **对你有什么影响**：如果你为 NCCL 调试特意设了这个变量，SGLang 不再悄悄覆盖它，排查问题更容易。
+### 6. [Test] dspark_mla: Build the draft reload test's module through its own constructor (#58666)
+- **代码层面**：`test_dspark_mla_reload.py` 新增 `_Draft(nn.Module)` 类，借用 `MistralDSparkMLADraftModel.load_weights` 方法，用正常构造函数替代 `__new__` 绕过。
+- **新手概念课堂**：以前测试"偷懒"跳过构造函数直接造对象（像"不组装直接拿零件"），现在造个轻量替身（"简化版真车"）跑真实方法，测试更可信。
+- **对你有什么影响**：测试更贴近真实行为，减少"测试通过但线上崩"的风险。
 
-### 7. [Test] [NPU] HiCache: add GLM-5.3 1P1D 16P DCP dummy case (#58444)
-- **代码层面**：新增 NPU 多机测试文件，用 `--load-format dummy` + `--json-model-override-args` 缩小模型，在 1P1D（1 prefill + 1 decode）拓扑上验证 HiCache 的 L2/L3 缓存命中。
-- **新手概念课堂**：1P1D 是"预填充-解码分离"部署；DCP = Decode Context Parallelism，把 decode 的 KV cache 切到多卡；dummy 权重是随机初始化，只测流程不测精度。
-- **对你有什么影响**：华为 NPU 用户的 GLM-5.3 多机部署路径有了 CI 保障，回归问题能提前发现。
+### 7. [Test] [AMD] diffusion: Allow for cold AITER builds in the GLM-Image AR test (#58643)
+- **代码层面**：`test_ar_models.py` 在 `torch.version.hip` 为真时给服务器命令加 `--srt-encoder-timeout 300`，并修了个 f-string 小问题。
+- **新手概念课堂**：AMD 上首次编译 AITER 内核很慢（像"第一次开机要预热"），测试超时从 100 秒放宽到 300 秒，避免误报失败。
+- **对你有什么影响**：AMD 用户跑 GLM-Image 测试不再因冷编译超时失败。
 
-### 8. [Refactor] kernels: Consolidate registration, runtime dispatch and test matrices (#58085)
-- **代码层面**：`kernels/ops/activation/__init__.py` 等大量文件用 `_register_op("group.name", backend)` 替代冗长的 `register_kernel(KernelSpec(...))`，并引入 `CUDA_OR_HIP`、`CUDA_SM12X` 等能力常量。
-- **新手概念课堂**：kernel 注册表是"算子名 → 后端实现"的映射；集中注册让"有哪些算子、支持哪些硬件"可被程序检查，避免散落各处难以审计。
-- **对你有什么影响**：贡献新 kernel 时写注册代码更简单；用户能通过注册表查某个算子是否支持自己的 GPU。
+### 8. [Feat] PD/HiSparse: Support hybrid DSA KV pools in PD serving (#43533)
+- **代码层面**：`hisparse.cuh` 修了 `token_pos < seq_len` 边界检查；docs 更新 GLM-5.3-Flash 支持说明；混合 DSA/KDA 模型下 DSA KV 放主机池、KDA 状态留 GPU，要求 TileLang 后端。
+- **新手概念课堂**：HiSparse 像"只把常用的书放桌上"（GPU 热缓冲），其余在书架（主机内存）。混合模型像"两种书（DSA/KDA）"，一种放书架一种留桌上，各得其所。
+- **对你有什么影响**：GLM-5.3-Flash 等混合模型能在 PD 分离下用 HiSparse，长上下文并发能力提升。
 
-### 9. [Refactor] env: Share lazy readers and device diagnostics (#58086)
-- **代码层面**：`environment_variables.mdx` 从 2562 行 HTML 表格大幅精简为 562 行，共享懒加载读取器和设备诊断逻辑。
-- **新手概念课堂**：懒加载（lazy）指"用到时才读环境变量"，避免启动时一次性解析几百个变量；共享读取器让默认值和类型转换只有一处定义。
-- **对你有什么影响**：环境变量文档更短更易读，且不同模块读同一变量不会出现不一致的默认值。
+### 9. [Refactor] sglang-processor: Generalize render_request_with_images to render_request_with_media (#58660)
+- **代码层面**：Rust 侧 `render_request_with_images` 改名为 `render_request_with_media`，返回 `MediaPrompt`（含 `MediaRef` 列表和 `MediaPlaceholders`），新增 `media_placeholders()` 查询方法；docs 和 skill 文档同步更新。
+- **新手概念课堂**：以前接口只处理"图片"，现在泛化成"媒体"（图片/视频），像"只收信件的窗口改成收所有快递"，为未来扩展留口子。
+- **对你有什么影响**：MiniMax-M3 的多模态请求处理更通用，未来支持视频等媒体更顺。
 
-### 10. [Doc] cookbook: Add the Amazon Ergo agentic long-context section and refresh SemiAnalysis AgentX launches (#58439)
-- **代码层面**：`Ergo.mdx` 新增"Agentic Long-Context Deployment"章节，引入 `AgentX` 组件和自动生成的 `ergo.jsx`（1043 行启动命令）。
-- **新手概念课堂**：Agentic 长上下文指 coding agent 这类多轮工具调用场景，前缀会反复增长，需要 KV cache 复用 + 分层卸载 + 路由亲和。
-- **对你有什么影响**：想部署 Ergo 跑 agent 场景，直接复制 cookbook 里的完整命令即可，不用自己拼参数。
+### 10. [Perf] [AMD] ergo: Fuse routed expert RMSNorm and weighted top-k sum (#58696)
+- **代码层面**：`kernels/ops/moe/ergo.py` 新增 `_ergo_finalize_local_kernel` Triton kernel 和 `finalize_local_routes` 函数，把 top-k 路由的 RMSNorm 和加权求和融合，按输出列切分（`splits` 最多 8），每 workgroup 算完整行 RMS。
+- **新手概念课堂**：以前要"归一化→写回→读出来→加权求和→写回"（多次显存往返），现在一次读完算完写完（"一趟搬完所有砖"）。
+- **对你有什么影响**：AMD gfx950 上 Ergo 模型 MoE 层更快，prefill 提速。
 
-### 11. [Test] scheduler: Build the components Scheduler stub tests exercise and drop the DFlash use_hc default (#58258)
-- **代码层面**：`dflash.py` 删除 `use_hc = False` 类属性；测试不再用 `Scheduler.__new__` 手工 stub，而是构造真实 `ReasoningParser` 等组件。
-- **新手概念课堂**：`__new__` 绕过 `__init__` 的 stub 测试很脆——一旦 `__init__` 新增依赖就会静默失效；改用真实组件更可靠但更慢。
-- **对你有什么影响**：DFLASH 的 `use_hc` 不再有默认值，依赖它的代码需要显式设置，避免隐式行为。
+### 11. [Perf] [AMD] ergo: Fuse shared expert rmsnorm and routed output addition (#58633)
+- **代码层面**：`fused_rmsnorm.py` 的 `fused_rmsnorm_kernel` 加 `post_add_ptr` 参数，在 norm 后直接加 `post_add` 再存；`ergo.py` 在 gfx95 且 BF16 连续时走融合路径。
+- **新手概念课堂**：和上一条类似——"归一化"和"加法"两个动作合成一个，省一次显存读写。注意精度顺序：先转 BF16 再转回 FP32 相加，保证和分开做结果一致。
+- **对你有什么影响**：AMD 上 Ergo 共享专家路径更快。
 
-### 12. [Fix] openai: Apply --trust-request-chat-template on every route that renders a chat template (#58285)
-- **代码层面**：`serving_base.py` 新增 `request_chat_template_error()`，检查请求里的 `chat_template` 是否被允许（信任开关打开，或等于 `--default-chat-template-kwargs` 的值）；各路由在合并 kwargs 前先调用它。
-- **新手概念课堂**：Jinja 模板是"用代码生成文本"的机制，客户端传自定义模板等于让服务器执行任意模板代码，是注入风险；"默认拒绝"是安全设计原则。
-- **对你有什么影响**：之前某些路由可能绕过校验，现在统一拦截；如果你依赖客户端自定义模板，必须显式加 `--trust-request-chat-template`。
+### 12. [Test] [NPU] weight-versions: Add e2e test on npu (#53667)
+- **代码层面**：新增 `test_npu_weight_version_spans.py`，启动带 `--enable-prefill-weight-versions` 的 NPU 服务器，发两个前缀共享的请求，验证 `POST /update_weight_version` 的 span 归因。
+- **新手概念课堂**：权重版本像"书的版次"，更新权重后要能追踪"哪个请求用的是哪版"，测试验证这个追踪在 NPU 上正确。
+- **对你有什么影响**：NPU 用户用权重版本功能更有保障。
 
-### 13. [Refactor] lora: Name the LoRA capacity flags after host and device memory (#58025)
-- **代码层面**：`--max-loras-per-batch` 改名为 `--max-device-loras`，`--max-loaded-loras` 改名为 `--max-host-loras`，文档和 benchmark 脚本同步更新。
-- **新手概念课堂**：LoRA 是"给冻结的大模型加小适配器"；设备端（GPU）槽位决定同批能混几个适配器，主机端（CPU）缓存决定内存里能存几个。
-- **对你有什么影响**：启动脚本里的旧参数名会失效，升级时需要替换；新名字更直观地说明"这个限制管的是哪块内存"。
+### 13. [Fix] [AMD] qsa: Run the prefill indexer kernels with one pipeline stage on ROCm (#58076)
+- **代码层面**：`qsa/mqa.py` 删掉 `_prefill_num_stages` 动态计算函数，改为 `_PREFILL_NUM_STAGES = 1 if is_hip() else 3`，因为 TileLang HIP 代码生成在 ≥2 阶段且符号 trip count 时会报错。
+- **新手概念课堂**：流水线阶段像"工厂流水线工位"，3 工位在 NVIDIA 上没问题，但 AMD 的 TileLang 编译器暂时处理不了"循环次数不固定 + 多工位"，只能先用 1 工位（慢点但能跑），等 TileLang 升级再恢复。
+- **对你有什么影响**：AMD 上 QSA prefill 不再编译失败，能跑通了（性能待 TileLang 升级后恢复）。
 
-### 14. [Fix] [NPU] qwen3.5: Support ModelSlim mixed gate/up precision (#44364)
-- **代码层面**：`modelslim.py` 新增 `should_split_merged_linear()`，当 checkpoint 里 gate 和 up 投影的量化方案不同时，不融合成一个大线性层而是拆开；日志加上层名方便排查。
-- **新手概念课堂**：MoE/MLP 里 gate 和 up 常被融合成一个 `w13` 矩阵省 kernel 启动开销，但如果两者量化精度不同（比如一个 W8 一个 W4），融合会出错，必须拆开。
-- **对你有什么影响**：NPU 上加载混合精度的 Qwen3.5 检查点不再报错或精度异常。
+### 14. [Test] [NPU] glm5.3: align the 32P 128k perf case with ascend_ops and mooncake (#58680)
+- **代码层面**：`test_npu_glm_5_3_...py` 大改：加 Mooncake 检测（装了就用 mooncake 后端否则 ascend），更新环境变量（`SGLANG_ENABLE_SPEC_V2`、`DEEPEP_HCCL_BUFFSIZE` 等），调整 PP 层分区，est_time 从 5400 降到 3600。
+- **新手概念课堂**：性能测试像"赛前调车"，把轮胎（环境变量）、引擎（后端）都调到和正式比赛（Wiki 记录）一致，测出的成绩才有参考价值。
+- **对你有什么影响**：NPU 用户参考该配置能复现 GLM-5.3 PD 分离性能。
 
-### 15. [Test] [NPU] qwen3.6-27b: update GPQA sampling config and accuracy baseline (#58277)
-- **代码层面**：测试配置从 `temperature=0, max_tokens=81920` 改成 `temperature=1, top_p=0.95, max_tokens=131072`，准确率基线从 0.878 调到 0.854，并移除 `HCCL_DETERMINISTIC` 相关注释。
-- **新手概念课堂**：GPQA 是高难度问答基准；`temperature=0` 是贪心解码（确定性），`temperature=1 + top_p` 是采样解码（更接近官方评测设置）。基线调整通常是因为评测设置变了。
-- **对你有什么影响**：只是 CI 测试更新，普通用户无感知；但提示你对比模型准确率时要注意采样参数是否一致。
+### 15. [Refactor] kernels: Share lazy registration, staged MoE dispatch and test helpers (#58453)
+- **代码层面**：`fused_op.py` 的 `BACKEND_METHODS` 从手写字典改为按 `KernelBackend` 枚举自动生成（`forward_{name.lower()}`）；`registry.py` 统一 `register_op`；docs 更新注册规范。
+- **新手概念课堂**：以前每个后端方法名手写（容易漏、易错），现在"按枚举自动推导名字"，像"用模板生成报表"而不是"手抄"。
+- **对你有什么影响**：加新后端更简单，代码更一致，间接减少 bug。
 
-### 16. [Fix] mamba: Clear a state slot kept across a rematch that loses its COW source (#50631)
-- **代码层面**：`mamba.py` 在 `finalize_match_result_in_cache` 里，当 rematch 丢失 COW 源时设置 `req.kv.mamba_needs_clear = req.kv.holds_mamba`；`finalize_load_back` 成功时若 host 命中且持有 mamba 状态则 `_adopt_loaded_state`。
-- **新手概念课堂**：COW = Copy-On-Write，多请求共享同一 KV/mamba 状态，写时才复制；如果共享源被驱逐，保留的槽位里是脏数据，必须先清零再写。
-- **对你有什么影响**：Mamba 架构模型（如某些混合模型）在多请求并发 + 缓存驱逐场景下不再产生错误的输出。
+### 16. [Fix] sgl-router: Make the prefill load comparator a total order (#58642)
+- **代码层面**：`power_of_two.rs` 更新注释说明；`engine_ranking.rs` 新增 `prefill_queue_ms` 函数：有估算用估算，无估算且无等待任务算 0，无估算但有等待任务算 `INFINITY`（排最后），使比较函数满足全序。
+- **新手概念课堂**：比较函数像"裁判规则"，必须任意两人都能分出高下且不循环（A>B、B>C 则 A>C）。以前"有估算的按估算、没估算的按等待"混着比会形成环，Rust 排序直接 panic。
+- **对你有什么影响**：混合集群下 sgl-router 不再因排序 panic 导致请求任务崩溃。
 
-### 17. [Doc] cookbook: Fix DiffusionGemma JSX tables and frontmatter (#58254)
-- **代码层面**：`DiffusionGemma.mdx` 把 markdown 表格改成 JSX `<table>`（Docusaurus 渲染需要），frontmatter 的 `metatags.description` 改成顶层 `description`。
-- **新手概念课堂**：Docusaurus/MDX 里 markdown 表格和 JSX 表格行为不同，嵌套在组件里时 markdown 表格可能不渲染；frontmatter 字段名必须匹配 schema。
-- **对你有什么影响**：只是文档修复，页面能正常显示表格了。
+### 17. [Fix] moe: Keep FP8 TRT-LLM in-kernel routing for padding-only TopK bounds (#47502)
+- **代码层面**：`topk.py` 新增 `needs_select_experts` 属性和 `select_experts_hooks_enabled` 函数；`layer.py` 和 `flashinfer_trtllm.py` 改用 `needs_select_experts` 判断是否退回标准路由，仅 padding 边界时保留内核内路由。
+- **新手概念课堂**：以前"只要有任何特殊标记就退回慢路径"，现在"只有真需要 select_experts 的工作（重映射、捕获、记录）才退回"，padding 只是"多余的行，算完丢掉即可"，不必退回。
+- **对你有什么影响**：MoE + FP8 + TRT-LLM 在有小 batch padding 时不再性能退化。
 
-### 18. [Doc] cookbook: Update Clef install and Docker image to released builds (#58252)
-- **代码层面**：`clef.mdx` 删除 nightly wheel 安装说明，改为"用 `sglang>=0.5.22` + 安装指南"；docker 镜像从 `dev-clef` 改成 `latest`。
-- **新手概念课堂**：nightly 构建是"每天从主分支打的包"，不稳定；正式发布后应该引导用户用稳定版。
-- **对你有什么影响**：按 cookbook 部署 Clef 时用稳定镜像，不再依赖特定 nightly 构建。
+### 18. [Fix] simulator: Support PP>1 BLOCKING PD and CP/DCP folding with attention-DP (#58623)
+- **代码层面**：`disaggregation.py` 新增 `_full_model_page_bytes`（按 PP 阶段层数比例还原完整模型字节），poll 归约加 `pp_rank == 0` 条件；`parallel.py` 移除 `attn_cp_size`/`dcp_size`/`enable_prefill_cp` 的"不支持"限制，支持 CP/DCP folding。
+- **新手概念课堂**：模拟器像"沙盘推演"，以前 PP>1 时只看到单卡字节（低估传输量），现在按层比例还原；以前不支持 CP/DCP，现在支持了，能模拟更多并行配置。
+- **对你有什么影响**：用模拟器做容量规划时，PP>1 和 CP/DCP 配置的预测更准。
 
-### 19. [Doc] cookbook: Clean up Zaya1.5 Docker image and placeholder config (#58251)
-- **代码层面**：`zaya1.5.jsx` 删除 `HF_TOKEN` 占位符、改 docker 镜像为 `dev`，并加 `runModes` 让 mi355x 只显示 python 模式。
-- **新手概念课堂**：cookbook 的 placeholder 是启动命令里的可替换变量；不需要 HF token 的模型不该显示 token 输入框，减少用户困惑。
-- **对你有什么影响**：部署 Zaya1.5 时界面更简洁，AMD 用户不会被误导去用不支持的 docker 模式。
+### 19. [Chore] [AMD] aiter: bump gfx1250 pin to e279372e (#57854)
+- **代码层面**：`docker/rocm.Dockerfile` 里 gfx1250 的 `AITER_COMMIT_DEFAULT` 从 `58b435276` 升到 `e279372e`，注释说明包含统一注意力重构和 FlyDSL SwiGLU epilogue 融合。
+- **新手概念课堂**：AITER 是 AMD 的算子库，像"显卡的驱动程序升级"，新版本修 bug、加融合内核，Flux.2 等模型受益。
+- **对你有什么影响**：AMD gfx1250 用户构建镜像后获得更快内核和修复。
 
-### 20. [Fix] tokenizer_manager: Refuse client rids that carry the health-check prefix (#58159)
-- **代码层面**：`http_server.py` 用 `tokenizer_manager.create_health_check_rid()` 生成 rid；`tokenizer_manager.py` 新增 `HealthCheckRids` 类，只承认服务端 mint 的带前缀 rid，客户端伪造的会被拒绝。
-- **新手概念课堂**：rid = request id；健康检查请求有保留前缀，调度器看到前缀会"跳过排队、直接确认"，如果客户端能伪造，就能插队或干扰调度。
-- **对你有什么影响**：安全修复——恶意客户端无法再用伪造 rid 干扰服务；正常客户端请求不受影响。
+### 20. [Perf] [NPU] DSA: Enable token sharding with DCP KV gathering (#44321)
+- **代码层面**：`ascend_backend.py` 的 `_forward_sparse_dcp_gathered` 加 `forward_batch` 和 `dsa_token_shard_plan` 参数，根据 `extend_crop_free` 决定 `sparse_mode`（0 或 3），用 `dsa_token_shard_cumulative_key_lens` 算 KV 长度；`dcp_extend_gather.py` 扩展元数据。
+- **新手概念课堂**：DCP（Decode Context Parallel）把长上下文 KV 分到多卡，token sharding 把 token 也分片；两者结合要正确传递"每个请求的 KV 长度"，否则稀疏注意力会读错位置。
+- **对你有什么影响**：NPU 上 DSA 模型的长上下文 decode 能同时用 DCP 和 token sharding，并发和吞吐提升。
 
 ---
 > 🤖 Generated by [daily-llm-tracker](https://github.com/ball-out-of-tune/daily-llm-tracker)
